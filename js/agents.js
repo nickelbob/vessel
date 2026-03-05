@@ -210,6 +210,10 @@ const Agents = {
     context += `\nCaptain inventory: ${Game.player.inventory.length > 0 ? Game.player.inventory.map(i => i.name).join(', ') : 'empty'}`;
     context += `\nCaptain health: ${Game.player.health.toFixed(0)}%`;
     context += `\nREX (repair droid): ${Droid.getStatus()}`;
+    // Recent comms so ARIA can hear REX and the captain
+    if (Chat.recentLog.length > 0) {
+      context += `\nRecent comms:\n${Chat.recentLog.slice(-5).join('\n')}`;
+    }
     const recentActions = this.directorState.actionLog.slice(-5);
     if (recentActions.length > 0) {
       context += `\nRecent events: ${recentActions.join(', ')}`;
@@ -247,6 +251,10 @@ const Agents = {
       }
     } else {
       context += `none\n`;
+    }
+    // Recent comms so REX can hear ARIA and the captain
+    if (Chat.recentLog.length > 0) {
+      context += `\nRECENT COMMS:\n${Chat.recentLog.slice(-5).join('\n')}\n`;
     }
     context += `\nCaptain orders: "${playerMessage}"`;
 

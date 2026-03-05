@@ -1,5 +1,6 @@
 const Chat = {
   messages: [],
+  recentLog: [], // last N messages for agent context
   container: null,
   input: null,
   isProcessing: false,
@@ -45,6 +46,10 @@ const Chat = {
 
   addMessage(type, text) {
     this.messages.push({ type, text, time: Date.now() });
+    // Track recent messages for agent context
+    const labels = { player: 'Captain', ai: 'ARIA', droid: 'REX', system: 'SYSTEM' };
+    this.recentLog.push(`${labels[type] || 'SYSTEM'}: ${text}`);
+    if (this.recentLog.length > 10) this.recentLog.shift();
     const div = document.createElement('div');
     div.className = `msg msg-${type}`;
     if (type === 'ai') {
