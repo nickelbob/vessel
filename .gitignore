@@ -1,0 +1,5 @@
+node_modules/
+game.log
+errors.log
+.DS_Store
+.env

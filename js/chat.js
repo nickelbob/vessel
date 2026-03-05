@@ -1,0 +1,146 @@
+const Chat = {
+  messages: [],
+  container: null,
+  input: null,
+  isProcessing: false,
+  useRealAI: true, // set to false to use stubs
+
+  init() {
+    this.container = document.getElementById('chat-messages');
+    this.input = document.getElementById('chat-input');
+    const sendBtn = document.getElementById('chat-send');
+
+    this.input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !this.isProcessing) this.sendMessage();
+    });
+    sendBtn.addEventListener('click', () => {
+      if (!this.isProcessing) this.sendMessage();
+    });
+
+    this.addMessage('system', 'ARIA online. Systems check in progress...');
+
+    // Wait for Director to plan narrative arc, THEN give ARIA's opening
+    if (this.useRealAI) {
+      this.getInitialMessage();
+    } else {
+      this.addMessage('ai', "Good morning, Captain. Systems are mostly nominal. Minor coolant fluctuation in Engineering and navigation could use a tune-up, but nothing urgent. Take a look around — REX is in Engineering if you need him.");
+    }
+  },
+
+  async getInitialMessage() {
+    // Wait for Director arc to be planned first
+    this.addMessage('system', 'Running diagnostics...');
+    await Agents.initDirectorArc();
+
+    let response = await Agents.callAria("I just woke up from cryo. How's the ship? Give me a calm overview — no rush. (Remember to add TODO items for anything that needs fixing.)");
+    if (response) {
+      this.parseActions(response);
+      response = Todos.parseResponse(response);
+      response = Panels.parseResponse(response);
+      this.addMessage('ai', response);
+    } else {
+      this.addMessage('ai', "Good morning, Captain. Mostly nominal. Small coolant fluctuation in Engineering, navigation needs a fuse. Nothing urgent yet. REX is standing by in Engineering.");
+    }
+  },
+
+  addMessage(type, text) {
+    this.messages.push({ type, text, time: Date.now() });
+    const div = document.createElement('div');
+    div.className = `msg msg-${type}`;
+    if (type === 'ai') {
+      div.textContent = `ARIA: ${text}`;
+    } else if (type === 'droid') {
+      div.textContent = `REX: ${text}`;
+    } else if (type === 'player') {
+      div.textContent = `You: ${text}`;
+    } else {
+      div.textContent = `[${text}]`;
+    }
+    this.container.appendChild(div);
+    this.container.scrollTop = this.container.scrollHeight;
+  },
+
+  async sendMessage() {
+    const text = this.input.value.trim();
+    if (!text) return;
+
+    this.input.value = '';
+    this.addMessage('player', text);
+    this.isProcessing = true;
+    Agents.logAction(`Said: "${text}"`);
+
+    const mentionsRex = /\brex\b/i.test(text);
+
+    try {
+      // If Rex is mentioned, send to Rex
+      if (mentionsRex && this.useRealAI) {
+        const rexResponse = await Agents.callRex(text);
+        if (rexResponse) {
+          Agents.parseDroidActions(rexResponse);
+          this.addMessage('droid', rexResponse);
+        } else {
+          this.addMessage('droid', 'Oh dear, I seem to be having communication difficulties, sir.');
+        }
+      }
+
+      // Always send to ARIA (she's always listening)
+      let ariaResponse;
+      if (this.useRealAI) {
+        ariaResponse = await Agents.callAria(text);
+      }
+      if (!ariaResponse) {
+        ariaResponse = this.stubResponse(text);
+      }
+      this.parseActions(ariaResponse);
+      ariaResponse = Todos.parseResponse(ariaResponse);
+      ariaResponse = Panels.parseResponse(ariaResponse);
+      this.addMessage('ai', ariaResponse);
+    } catch (e) {
+      this.addMessage('system', 'Comm error: ' + e.message);
+    }
+
+    this.isProcessing = false;
+    this.input.focus();
+  },
+
+  parseActions(text) {
+    if (!text) return;
+    const actionRegex = /\[ACTION:\s*(\w+)(?:\s+(.+?))?\]/g;
+    let match;
+    while ((match = actionRegex.exec(text)) !== null) {
+      const action = match[1];
+      const args = match[2] || '';
+      if (Ship.actions[action]) {
+        const params = {};
+        args.split(/\s+/).forEach(pair => {
+          const [k, v] = pair.split('=');
+          if (k && v) params[k] = v;
+        });
+        let result;
+        if (action === 'reroute_power') {
+          result = Ship.actions.reroute_power(params.from, params.to);
+        } else if (action === 'reduce_reactor_pressure') {
+          result = Ship.actions.reduce_reactor_pressure();
+        } else if (action === 'restart_system') {
+          result = Ship.actions.restart_system(params.system || args.trim());
+        }
+        if (result) {
+          this.addMessage('system', result);
+          Agents.logAction(`ARIA action: ${action} ${args}`);
+        }
+      }
+    }
+  },
+
+  // Fallback stubs if API is unavailable
+  stubResponse(userMessage) {
+    const msg = userMessage.toLowerCase();
+    if (msg.includes('status') || msg.includes('report')) {
+      return `Reactor at ${Ship.state.reactorTemp.toFixed(0)}°C, coolant at ${Ship.state.coolantLevel.toFixed(0)}%. Hull breach in Cargo Bay. Drifting at ${Ship.state.driftSpeed.toFixed(1)}m/s. Fix the coolant leak first.`;
+    }
+    if (msg.includes('help') || msg.includes('what should')) {
+      return `1) Engineering: fix coolant leak. 2) Cargo Bay: seal hull breach. 3) Bridge: fix navigation. WASD to move, E to interact.`;
+    }
+    return `Copy. Reactor's at ${Ship.state.reactorTemp.toFixed(0)}°C. Focus on the coolant leak in Engineering.`;
+  }
+};
