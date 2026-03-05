@@ -25,6 +25,8 @@ const Droid = {
 
   // Personality state
   lastSpoke: 0,
+  lastThink: 0,
+  thinkInterval: 15, // seconds between proactive checks when idle
   mood: 'nervous', // nervous, working, pleased, panicking
 
   // Room graph for pathfinding
@@ -169,6 +171,65 @@ const Droid = {
 
     this.idle = true;
     Agents.logAction(`REX completed task`);
+
+    // Proactively look for next problem to fix
+    setTimeout(() => this.thinkAboutNextTask(), 2000);
+  },
+
+  // Item → system mapping
+  itemToSystem: { coolant_canister: 'coolant', sealant: 'hull_patch', fuse: 'navigation' },
+  systemToItem: { coolant: 'coolant_canister', hull_patch: 'sealant', navigation: 'fuse' },
+
+  // REX proactively finds broken things to fix
+  thinkAboutNextTask() {
+    if (!this.idle || this.task || this.moving || this.working) return;
+
+    // Find systems that need attention (skip ones the player is near)
+    const playerNearSys = Ship.getNearbySystem(Game.player.x, Game.player.y);
+    const broken = Ship.systems.filter(s => {
+      if (s === playerNearSys) return false;
+      if (s.status !== 'operational' && s.status !== 'sealed') return true;
+      if (s.id === 'coolant' && s.leaking) return true;
+      if (s.id === 'hull_patch' && Ship.getRoomById('cargo').hull < 100) return true;
+      return false;
+    });
+    if (broken.length === 0) return;
+
+    // Priority 1: something I already have the item for
+    for (const sys of broken) {
+      const neededItem = this.systemToItem[sys.id];
+      if (neededItem && this.inventory.find(i => i.id === neededItem)) {
+        Chat.addMessage('droid', `Sir, I still have the right part for the ${sys.name}. Heading over to fix it now, if you don't mind.`);
+        this.assignTask('repair', sys.id, sys.room);
+        Agents.logAction(`REX proactively repairing ${sys.name} (has item)`);
+        return;
+      }
+    }
+
+    // Priority 2: something I can grab an item for
+    for (const sys of broken) {
+      const neededItem = this.systemToItem[sys.id];
+      if (neededItem) {
+        const item = Ship.items.find(i => i.id === neededItem && !i.collected);
+        if (item) {
+          Chat.addMessage('droid', `I've noticed the ${sys.name} needs attention, sir. I'll grab the ${item.name} and get on it.`);
+          this.pendingTask = { type: 'repair', target: sys.id, room: sys.room };
+          this.assignTask('pickup', item.id, item.room);
+          Agents.logAction(`REX proactively going to fix ${sys.name}`);
+          return;
+        }
+      }
+    }
+
+    // Priority 3: generic repair (no item needed)
+    for (const sys of broken) {
+      if (!this.systemToItem[sys.id]) {
+        Chat.addMessage('droid', `The ${sys.name} looks like it could use some work, sir. I'll see what I can do.`);
+        this.assignTask('repair', sys.id, sys.room);
+        Agents.logAction(`REX proactively repairing ${sys.name}`);
+        return;
+      }
+    }
   },
 
   executeTask(task) {
@@ -293,6 +354,17 @@ const Droid = {
       if (this.taskProgress >= this.taskDuration) {
         this.completeTask();
       }
+    }
+
+    // Periodic proactive check when idle
+    if (this.idle && !this.task && !this.moving) {
+      this.lastThink += dt;
+      if (this.lastThink >= this.thinkInterval) {
+        this.lastThink = 0;
+        this.thinkAboutNextTask();
+      }
+    } else {
+      this.lastThink = 0;
     }
 
     // Update current room
