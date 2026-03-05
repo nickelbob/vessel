@@ -48,6 +48,8 @@
     .msg-ai { color: #0f0; background: #0a1a0a; }
     .msg-droid { color: #fc0; background: #1a1500; }
     .msg-system { color: #f80; font-style: italic; }
+    .msg-thinking { opacity: 0.5; font-style: italic; }
+    .thinking-dots .dots { letter-spacing: 2px; }
     #chat-input-container { display: flex; gap: 5px; padding-top: 10px; }
     #chat-input {
       flex: 1; background: #111; border: 1px solid #333; color: #0f0;
@@ -97,6 +99,40 @@
       width: 100%; accent-color: #0f0;
     }
 
+    /* System inspect modal */
+    #inspect-modal {
+      display: none; position: absolute; z-index: 20;
+      background: rgba(10, 15, 10, 0.95); border: 1px solid #0f0;
+      border-radius: 4px; padding: 0; font-family: 'Courier New', monospace;
+      color: #0f0; font-size: 12px; box-shadow: 0 0 20px rgba(0, 255, 0, 0.15);
+      min-width: 220px; max-width: 340px; pointer-events: auto;
+    }
+    #inspect-modal.open { display: block; }
+    #inspect-header {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 6px 10px; border-bottom: 1px solid #333;
+      font-size: 11px; color: #0a0; text-transform: uppercase; letter-spacing: 1px;
+    }
+    #inspect-close {
+      cursor: pointer; color: #f00; font-weight: bold; padding: 1px 5px;
+      border: 1px solid #600; border-radius: 2px; background: none;
+      font-family: inherit; font-size: 10px; line-height: 1;
+    }
+    #inspect-close:hover { background: #300; }
+    #inspect-body { padding: 8px 10px; line-height: 1.6; }
+    #inspect-body .inspect-row { padding: 2px 0; }
+    #inspect-body .inspect-label { color: #888; }
+    #inspect-body .inspect-val { color: #0af; }
+    #inspect-body .inspect-warn { color: #ff0; }
+    #inspect-body .inspect-danger { color: #f00; }
+    #inspect-body .inspect-ok { color: #0f0; }
+    #inspect-body .inspect-action {
+      display: inline-block; margin-top: 6px; padding: 3px 8px;
+      background: #1a3a1a; border: 1px solid #0f0; border-radius: 2px;
+      color: #0f0; cursor: pointer; font-family: inherit; font-size: 11px;
+    }
+    #inspect-body .inspect-action:hover { background: #2a5a2a; }
+
     /* Captain's diary overlay */
     #diary-overlay {
       display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%;
@@ -144,6 +180,13 @@
     <div style="position:relative;flex:1;min-height:0">
       <canvas id="game-canvas"></canvas>
       <div id="task-list"></div>
+      <div id="inspect-modal">
+        <div id="inspect-header">
+          <span id="inspect-title">SYSTEM</span>
+          <button id="inspect-close">X</button>
+        </div>
+        <div id="inspect-body"></div>
+      </div>
     </div>
     <div id="hud">
       <div class="hud-item">O2: <div class="hud-bar"><div class="hud-bar-fill" id="hud-o2" style="width:100%;background:#0f0"></div></div> <span id="hud-o2-text">100%</span></div>

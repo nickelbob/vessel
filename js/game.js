@@ -33,8 +33,13 @@ const Game = {
         return;
       }
 
-      // Escape to close diary, leave chat, or toggle pause
+      // Escape to close modal, diary, leave chat, or toggle pause
       if (key === 'escape') {
+        if (InspectModal.isOpen) {
+          InspectModal.close();
+          e.preventDefault();
+          return;
+        }
         if (this.diaryOpen) {
           this.toggleDiary();
         } else if (inChat) {
@@ -74,6 +79,7 @@ const Game = {
     Ship.initScenario();
     Todos.init();
     Panels.init();
+    InspectModal.init();
     Chat.init();
 
     // Diary close handlers
@@ -108,6 +114,7 @@ const Game = {
       if (this.keys['d'] || this.keys['arrowright']) dx = 1;
 
       if (dx !== 0 || dy !== 0) {
+        if (InspectModal.isOpen) InspectModal.close();
         const len = Math.sqrt(dx * dx + dy * dy);
         dx /= len; dy /= len;
         const newX = this.player.x + dx * this.player.speed * dt;
@@ -231,10 +238,11 @@ const Game = {
     // Dispatch to system-specific handler if one exists
     if (Interactions[sys.id] && Interactions[sys.id](sys, this.player)) return;
 
-    // Default inspect
-    let info = `[${sys.name.toUpperCase()}] Status: ${sys.status} | Health: ${sys.health}%`;
-    if (sys.description) info += ` — ${sys.description}`;
-    Chat.addMessage('system', info);
+    // Default inspect modal
+    let html = InspectModal.row('Status', sys.status, InspectModal.statusClass(sys.status));
+    html += InspectModal.row('Health', sys.health + '%');
+    if (sys.description) html += `<div class="inspect-row" style="margin-top:4px;color:#666">${sys.description}</div>`;
+    InspectModal.open(sys.name.toUpperCase(), html, sys);
     Agents.logAction(`Inspected ${sys.name}`);
   },
 

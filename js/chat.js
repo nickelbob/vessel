@@ -33,7 +33,9 @@ const Chat = {
     this.addMessage('system', 'Running diagnostics...');
     await Agents.initDirectorArc();
 
+    const removeThinking = this.showThinking('ARIA');
     let response = await Agents.callAria("I just woke up from cryo. How's the ship? Give me a calm overview — no rush. (Remember to add TODO items for anything that needs fixing.)");
+    removeThinking();
     if (response) {
       this.parseActions(response);
       response = Todos.parseResponse(response);
@@ -42,6 +44,26 @@ const Chat = {
     } else {
       this.addMessage('ai', "Good morning, Captain. Mostly nominal. Small coolant fluctuation in Engineering, navigation needs a fuse. Nothing urgent yet. REX is standing by in Engineering.");
     }
+  },
+
+  // Show a "thinking..." indicator, returns a remove function
+  showThinking(agent) {
+    const div = document.createElement('div');
+    div.className = `msg msg-${agent === 'REX' ? 'droid' : 'ai'} msg-thinking`;
+    div.innerHTML = `<span class="thinking-name">${agent}</span> <span class="thinking-dots">is thinking<span class="dots"></span></span>`;
+    this.container.appendChild(div);
+    this.container.scrollTop = this.container.scrollHeight;
+    // Animate dots
+    let dotCount = 0;
+    const interval = setInterval(() => {
+      dotCount = (dotCount + 1) % 4;
+      const dots = div.querySelector('.dots');
+      if (dots) dots.textContent = '.'.repeat(dotCount);
+    }, 400);
+    return () => {
+      clearInterval(interval);
+      if (div.parentNode) div.remove();
+    };
   },
 
   addMessage(type, text) {
@@ -79,7 +101,9 @@ const Chat = {
     try {
       // If Rex is mentioned, send to Rex
       if (mentionsRex && this.useRealAI) {
+        const removeRexThinking = this.showThinking('REX');
         const rexResponse = await Agents.callRex(text);
+        removeRexThinking();
         if (rexResponse) {
           Agents.parseDroidActions(rexResponse);
           this.addMessage('droid', rexResponse);
@@ -90,9 +114,11 @@ const Chat = {
 
       // Always send to ARIA (she's always listening)
       let ariaResponse;
+      const removeAriaThinking = this.showThinking('ARIA');
       if (this.useRealAI) {
         ariaResponse = await Agents.callAria(text);
       }
+      removeAriaThinking();
       if (!ariaResponse) {
         ariaResponse = this.stubResponse(text);
       }
