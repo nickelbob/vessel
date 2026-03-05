@@ -27,7 +27,7 @@ const Droid = {
   lastSpoke: 0,
   lastThink: 0,
   thinkInterval: 15, // seconds between proactive checks when idle
-  recentRepairs: {}, // systemId → game time of last repair (cooldown to prevent loops)
+  recentRepairs: {}, // systemId → { time, status } of last repair (loop prevention)
   mood: 'nervous', // nervous, working, pleased, panicking
 
   // Room graph for pathfinding
@@ -157,9 +157,13 @@ const Droid = {
       Chat.addMessage('system', `REX: ${result}`);
     }
 
-    // Track what we just repaired to avoid immediate retry loops
+    // Track what we just repaired — store the status it had so we can detect new breaks
     if (this.task.type === 'repair' && this.task.target) {
-      this.recentRepairs[this.task.target] = Ship.state.time;
+      const sys = Ship.getSystemById(this.task.target);
+      this.recentRepairs[this.task.target] = {
+        time: Ship.state.time,
+        status: sys ? sys.status : null,
+      };
     }
     this.task = null;
     this.working = false;
@@ -194,8 +198,9 @@ const Droid = {
     const now = Ship.state.time;
     const broken = Ship.systems.filter(s => {
       if (s === playerNearSys) return false;
-      // Don't retry something we just repaired in the last 30s
-      if (this.recentRepairs[s.id] && now - this.recentRepairs[s.id] < 30) return false;
+      // Don't retry if system is in the same broken state we just left it in
+      const prev = this.recentRepairs[s.id];
+      if (prev && s.status === prev.status) return false;
       if (s.status !== 'operational' && s.status !== 'sealed') return true;
       if (s.id === 'coolant' && s.leaking) return true;
       if (s.id === 'hull_patch' && Ship.getRoomById('cargo').hull < 100) return true;
