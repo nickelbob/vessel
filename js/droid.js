@@ -187,10 +187,7 @@ const Droid = {
             coolant.leaking = false;
             coolant.leakRate = 0;
             this.inventory = this.inventory.filter(i => i !== canister);
-            // Clear any coolant-related conditions
-            Ship.conditions = Ship.conditions.filter(c =>
-              !c.id.includes('coolant') && !c.id.includes('leak')
-            );
+            Ship.removeConditionsForSystem('coolant');
             return 'Coolant canister applied and leak sealed! Oh, what a relief!';
           }
           coolant.leakRate = Math.max(0.5, coolant.leakRate - 0.8);
@@ -209,10 +206,7 @@ const Droid = {
             cargo.hull = Math.min(100, cargo.hull + 50);
             hullSys.status = 'operational';
             this.inventory = this.inventory.filter(i => i !== sealant);
-            // Clear hull-related conditions
-            Ship.conditions = Ship.conditions.filter(c =>
-              !c.id.includes('hull') && !c.id.includes('breach')
-            );
+            Ship.removeConditionsForSystem('hull_patch');
             return `Hull breach sealed! Integrity at ${cargo.hull.toFixed(0)}%. Dreadful business, but it\'s done.`;
           }
           return 'I need hull sealant to patch this breach, sir. I don\'t have any!';
@@ -229,10 +223,7 @@ const Droid = {
             nav.status = 'operational';
             nav.health = 100;
             this.inventory = this.inventory.filter(i => i !== fuse);
-            // Clear nav-related conditions
-            Ship.conditions = Ship.conditions.filter(c =>
-              !c.id.includes('nav') && !c.id.includes('navigation')
-            );
+            Ship.removeConditionsForSystem('navigation');
             return 'Fuse replaced! Navigation should be back to full operation. Oh, thank goodness.';
           }
           return 'Navigation needs a 30-amp fuse replacement. I don\'t have one, I\'m afraid.';
@@ -244,8 +235,7 @@ const Droid = {
       if (sys.status === 'degraded' || sys.status === 'warning' || sys.status === 'critical') {
         sys.health = Math.min(100, sys.health + 30);
         if (sys.health > 70) sys.status = 'operational';
-        // Clear conditions related to this system
-        Ship.conditions = Ship.conditions.filter(c => !c.id.includes(task.target));
+        Ship.removeConditionsForSystem(task.target);
         return `Repaired ${sys.name}. Health now at ${sys.health.toFixed(0)}%. Not my finest work, but it should hold.`;
       }
 

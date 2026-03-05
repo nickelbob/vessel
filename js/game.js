@@ -228,112 +228,11 @@ const Game = {
     const sys = Ship.getNearbySystem(this.player.x, this.player.y);
     if (!sys) return;
 
-    // System-specific interactions
-    if (sys.id === 'coolant') {
-      if (sys.leaking) {
-        const canister = this.player.inventory.find(i => i.id === 'coolant_canister');
-        if (canister) {
-          Ship.state.coolantLevel = Math.min(100, Ship.state.coolantLevel + 50);
-          sys.leaking = false;
-          sys.leakRate = 0;
-          this.player.inventory = this.player.inventory.filter(i => i !== canister);
-          Ship.conditions = Ship.conditions.filter(c => !c.id.includes('coolant') && !c.id.includes('leak'));
-          Chat.addMessage('system', 'Coolant canister applied. Leak sealed. Coolant replenished to ' + Ship.state.coolantLevel.toFixed(0) + '%.');
-          Agents.logAction('Sealed coolant leak with canister');
-          return;
-        }
-        // Tighten valve manually
-        sys.leakRate = Math.max(0.5, sys.leakRate - 0.8);
-        Chat.addMessage('system', `Tightened valve. Leak rate reduced to ${sys.leakRate.toFixed(1)}/s. A coolant canister would fully seal it.`);
-        return;
-      }
-      Chat.addMessage('system', `Coolant Pump: operational. Level: ${Ship.state.coolantLevel.toFixed(0)}%.`);
-      return;
-    }
+    // Dispatch to system-specific handler if one exists
+    if (Interactions[sys.id] && Interactions[sys.id](sys, this.player)) return;
 
-    if (sys.id === 'hull_patch') {
-      const cargo = Ship.getRoomById('cargo');
-      if (cargo.hull < 100 || sys.status === 'damaged') {
-        const sealant = this.player.inventory.find(i => i.id === 'sealant');
-        if (sealant) {
-          cargo.hull = Math.min(100, cargo.hull + 50);
-          sys.status = 'operational';
-          this.player.inventory = this.player.inventory.filter(i => i !== sealant);
-          Ship.conditions = Ship.conditions.filter(c => !c.id.includes('hull') && !c.id.includes('breach'));
-          Chat.addMessage('system', `Hull breach sealed! Cargo Bay hull: ${cargo.hull.toFixed(0)}%.`);
-          Agents.logAction('Sealed hull breach in Cargo Bay');
-          return;
-        }
-        Chat.addMessage('system', 'Hull breach active. Need hull sealant to repair.');
-        return;
-      }
-      Chat.addMessage('system', 'Hull Panel: intact.');
-      return;
-    }
-
-    if (sys.id === 'navigation') {
-      if (sys.status === 'degraded') {
-        const fuse = this.player.inventory.find(i => i.id === 'fuse');
-        if (fuse) {
-          sys.status = 'operational';
-          sys.health = 100;
-          this.player.inventory = this.player.inventory.filter(i => i !== fuse);
-          Ship.conditions = Ship.conditions.filter(c => !c.id.includes('nav') && !c.id.includes('navigation'));
-          Chat.addMessage('system', 'Fuse replaced. Navigation restored to full operation.');
-          Agents.logAction('Replaced navigation fuse');
-          return;
-        }
-        Chat.addMessage('system', `Navigation degraded (${sys.health}% health). Might need a replacement fuse.`);
-        return;
-      }
-      // Show nav computer data
-      const m = Ship.records.mission;
-      const drift = Ship.state.driftSpeed > 0.1
-        ? `DRIFT WARNING: ${Ship.state.driftDistance.toFixed(0)}m to asteroid field, closing at ${Ship.state.driftSpeed.toFixed(1)}m/s`
-        : `Course stable. ${Ship.state.driftDistance.toFixed(0)}m to nearest hazard.`;
-      Chat.addMessage('system', `[NAV COMPUTER] ${m.origin} → ${m.destination} | ${drift}`);
-      // Show recent nav log entries
-      const recent = Ship.records.navigation_log.slice(-2);
-      for (const entry of recent) {
-        Chat.addMessage('system', `[NAV LOG ${entry.date}] ${entry.entry}`);
-      }
-      Agents.logAction('Checked navigation computer');
-      return;
-    }
-
-    if (sys.id === 'comms') {
-      // Show comms log
-      Chat.addMessage('system', `[COMMS ARRAY] Status: ${sys.status} | Signal strength: ${Ship.state.powerRatio > 0.5 ? 'nominal' : 'weak'}`);
-      const recent = Ship.records.comms_log.slice(-3);
-      for (const entry of recent) {
-        Chat.addMessage('system', `[COMMS ${entry.date}] ${entry.from}: ${entry.message}`);
-      }
-      Agents.logAction('Checked comms array');
-      return;
-    }
-
-    if (sys.id === 'medbay_station') {
-      if (this.player.health < 100 && sys.status === 'operational' && Ship.state.powerRatio > 0.3) {
-        this.player.health = Math.min(100, this.player.health + 30);
-        Chat.addMessage('system', `Medical treatment applied. Health: ${this.player.health.toFixed(0)}%.`);
-        return;
-      }
-      if (this.player.health >= 100) {
-        Chat.addMessage('system', 'Medical Station: No treatment needed.');
-      } else {
-        Chat.addMessage('system', 'Medical Station: Insufficient power for treatment.');
-      }
-      return;
-    }
-
-    // Default inspect — show system details
+    // Default inspect
     let info = `[${sys.name.toUpperCase()}] Status: ${sys.status} | Health: ${sys.health}%`;
-    if (sys.id === 'reactor') {
-      info += ` | Temp: ${Ship.state.reactorTemp.toFixed(0)}°C | Output: ${sys.powerOutput.toFixed(0)}%`;
-      if (Ship.conditions.some(c => c.id.includes('reactor') || c.id.includes('thermal'))) {
-        info += ' | WARNING: Anomalous readings detected';
-      }
-    }
     if (sys.description) info += ` — ${sys.description}`;
     Chat.addMessage('system', info);
     Agents.logAction(`Inspected ${sys.name}`);

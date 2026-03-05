@@ -61,7 +61,7 @@ const Chat = {
   },
 
   async sendMessage() {
-    const text = this.input.value.trim();
+    const text = this.input.value.trim().slice(0, 500);
     if (!text) return;
 
     this.input.value = '';

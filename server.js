@@ -95,6 +95,7 @@ const SYSTEMS_SCHEMA = {
         type: 'object',
         properties: {
           id: { type: 'string' },
+          system: { type: ['string', 'null'] },
           description: { type: 'string' },
           modifiers: {
             type: 'array',
