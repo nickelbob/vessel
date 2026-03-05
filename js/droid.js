@@ -27,6 +27,7 @@ const Droid = {
   lastSpoke: 0,
   lastThink: 0,
   thinkInterval: 15, // seconds between proactive checks when idle
+  recentRepairs: {}, // systemId → game time of last repair (cooldown to prevent loops)
   mood: 'nervous', // nervous, working, pleased, panicking
 
   // Room graph for pathfinding
@@ -156,6 +157,10 @@ const Droid = {
       Chat.addMessage('system', `REX: ${result}`);
     }
 
+    // Track what we just repaired to avoid immediate retry loops
+    if (this.task.type === 'repair' && this.task.target) {
+      this.recentRepairs[this.task.target] = Ship.state.time;
+    }
     this.task = null;
     this.working = false;
     this.taskProgress = 0;
@@ -184,10 +189,13 @@ const Droid = {
   thinkAboutNextTask() {
     if (!this.idle || this.task || this.moving || this.working) return;
 
-    // Find systems that need attention (skip ones the player is near)
+    // Find systems that need attention (skip ones the player is near or recently repaired)
     const playerNearSys = Ship.getNearbySystem(Game.player.x, Game.player.y);
+    const now = Ship.state.time;
     const broken = Ship.systems.filter(s => {
       if (s === playerNearSys) return false;
+      // Don't retry something we just repaired in the last 30s
+      if (this.recentRepairs[s.id] && now - this.recentRepairs[s.id] < 30) return false;
       if (s.status !== 'operational' && s.status !== 'sealed') return true;
       if (s.id === 'coolant' && s.leaking) return true;
       if (s.id === 'hull_patch' && Ship.getRoomById('cargo').hull < 100) return true;
@@ -292,8 +300,8 @@ const Droid = {
         return 'Navigation appears to be working, sir.';
       }
 
-      // Generic repair for degraded/failed systems
-      if (sys.status === 'degraded' || sys.status === 'warning' || sys.status === 'critical') {
+      // Generic repair for any non-operational system
+      if (sys.status !== 'operational' && sys.status !== 'sealed') {
         sys.health = Math.min(100, sys.health + 30);
         if (sys.health > 70) sys.status = 'operational';
         Ship.removeConditionsForSystem(task.target);
