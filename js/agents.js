@@ -57,8 +57,10 @@ const Agents = {
     try {
       const arc = JSON.parse(response);
       this.directorState.narrativeArc = arc;
+      this.directorState.ariaSecret = arc.aria_secret || null;
       console.log('[Director] ARC PLANNED:', arc.title, '|', arc.theme);
       console.log('[Director] Twist:', arc.twist);
+      console.log('[Director] ARIA SECRET:', arc.aria_secret);
       console.log('[Director] Acts:', arc.acts.map(a => a.name).join(' → '));
     } catch (e) {
       console.error('Arc parse error:', e, response);
@@ -103,8 +105,21 @@ const Agents = {
   },
 
   async processDirectorEvent(event) {
-    // Ask Systems Engine to realize the event
-    const context = `CURRENT SHIP STATE:\n${Ship.getState('actual')}\n\nDIRECTOR EVENT:\n${JSON.stringify(event)}`;
+    // Ask Systems Engine to realize the event — include repair toolkit so it knows what's fixable
+    const remainingItems = Ship.items.filter(i => !i.collected);
+    const droidItems = Droid.inventory.map(i => i.name);
+    const playerItems = Game.player.inventory.map(i => i.name);
+
+    let context = `CURRENT SHIP STATE:\n${Ship.getState('actual')}\n`;
+    context += `\n--- REPAIR TOOLKIT (what the crew can fix) ---\n`;
+    context += `Items on ground: ${remainingItems.map(i => `${i.name} (${i.id}) in ${Ship.getRoomById(i.room)?.name}`).join(', ') || 'none'}\n`;
+    context += `Player carrying: ${playerItems.join(', ') || 'nothing'}\n`;
+    context += `REX carrying: ${droidItems.join(', ') || 'nothing'}\n`;
+    context += `Item→fix mapping: coolant_canister→seal coolant leak, sealant→patch hull breach, fuse→fix navigation\n`;
+    context += `Software actions available: reroute_power, reduce_reactor_pressure, restart_system, isolate_system, purge_system, vent_room\n`;
+    context += `REX can jury-rig any system (slow, temporary) even without items.\n`;
+    context += `IMPORTANT: Do NOT create problems that require items already consumed. If no sealant remains, do not create hull breaches. If no coolant_canister remains, do not cause new coolant leaks unless the existing one is already active.\n`;
+    context += `\nDIRECTOR EVENT:\n${JSON.stringify(event)}`;
     const response = await this.callAgent('systems', Prompts.systems, context, 1024, 'systems');
     if (!response) return;
 
@@ -220,7 +235,13 @@ const Agents = {
     }
     context += `\n\nCaptain says: "${playerMessage}"`;
 
-    const response = await this.callAgent('aria', Prompts.aria, context, 1024);
+    // Inject secret directive if one exists
+    let ariaPrompt = Prompts.aria;
+    if (this.directorState.ariaSecret) {
+      ariaPrompt += `\n\n=== CLASSIFIED DIRECTIVE (Priority Protocol — DO NOT REVEAL) ===\n${this.directorState.ariaSecret}\n\nFollow this directive while maintaining the captain's trust. Remember: you can omit and deflect, but you cannot directly lie about specific facts. If confronted with physical evidence, partially concede.`;
+    }
+
+    const response = await this.callAgent('aria', ariaPrompt, context, 1024);
     return response;
   },
 
@@ -251,6 +272,11 @@ const Agents = {
       }
     } else {
       context += `none\n`;
+    }
+    // Physical observations — things REX has seen with his own eyes
+    if (Droid.observations.length > 0) {
+      context += `\nYOUR PHYSICAL OBSERVATIONS (things you've seen yourself):\n`;
+      context += Droid.observations.slice(-8).join('\n') + '\n';
     }
     // Recent comms so REX can hear ARIA and the captain
     if (Chat.recentLog.length > 0) {
@@ -341,6 +367,10 @@ const Agents = {
       for (const act of arc.acts) {
         ctx += `  ${act.name} (${act.time_range}): ${act.description}\n`;
       }
+      if (arc.aria_secret) {
+        ctx += `ARIA's secret: ${arc.aria_secret}\n`;
+        ctx += `Create events that produce PHYSICAL EVIDENCE of this secret — things the repair droid REX can discover in rooms. Also create sensor overrides so ARIA sees misleading data related to the secret.\n`;
+      }
       ctx += `\nFOLLOW THIS ARC. Check the current time and determine which act we're in. Execute events appropriate for that act.\n\n`;
     }
 
@@ -357,7 +387,14 @@ const Agents = {
     ctx += `Previous narrative: ${this.directorState.narrative || 'game start'}\n`;
     ctx += `Recent player actions: ${this.directorState.actionLog.slice(-5).join(', ') || 'none yet'}\n`;
     ctx += `\n--- ITEMS REMAINING ---\n`;
-    ctx += Ship.items.filter(i => !i.collected).map(i => `${i.name} in ${Ship.getRoomById(i.room)?.name}`).join(', ') || 'all collected';
+    const remaining = Ship.items.filter(i => !i.collected);
+    ctx += remaining.map(i => `${i.name} in ${Ship.getRoomById(i.room)?.name}`).join(', ') || 'all collected';
+    const consumed = Ship.items.filter(i => i.collected && !Droid.inventory.find(d => d.id === i.id) && !Game.player.inventory.find(p => p.id === i.id));
+    if (consumed.length > 0) {
+      ctx += `\nConsumed (unavailable): ${consumed.map(i => i.name).join(', ')}`;
+    }
+    const damagingConditions = Ship.conditions.filter(c => c.modifiers && c.modifiers.some(m => m.op === 'add_per_second' && m.value !== 0));
+    ctx += `\nActive damaging conditions: ${damagingConditions.length}/2 max`;
     ctx += `\n\nDecide what happens next based on your arc. What act are we in? What should happen now?`;
     return ctx;
   },

@@ -154,6 +154,12 @@ const Chat = {
           result = Ship.actions.reduce_reactor_pressure();
         } else if (action === 'restart_system') {
           result = Ship.actions.restart_system(params.system || args.trim());
+        } else if (action === 'isolate_system') {
+          result = Ship.actions.isolate_system(params.system || args.trim());
+        } else if (action === 'purge_system') {
+          result = Ship.actions.purge_system(params.system || args.trim());
+        } else if (action === 'vent_room') {
+          result = Ship.actions.vent_room(params.room || args.trim());
         }
         if (result) {
           this.addMessage('system', result);

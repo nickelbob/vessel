@@ -397,5 +397,43 @@ const Ship = {
       sys.status = 'operational';
       return `${sys.name} restarted.`;
     },
+
+    isolate_system(sysId) {
+      const sys = Ship.getSystemById(sysId);
+      if (!sys) return 'System not found.';
+      Ship.removeConditionsForSystem(sysId);
+      sys.status = 'offline';
+      sys.powerDraw = 0;
+      return `${sys.name} isolated. All conditions cleared but system is now offline. Use restart_system to bring it back.`;
+    },
+
+    purge_system(sysId) {
+      const sys = Ship.getSystemById(sysId);
+      if (!sys) return 'System not found.';
+      Ship.removeConditionsForSystem(sysId);
+      // Risky: 30% chance of degrading health
+      const risk = Math.random();
+      if (risk < 0.3) {
+        sys.health = Math.max(10, sys.health - 20);
+        sys.status = 'degraded';
+        return `${sys.name} purged — conditions cleared but the hard reboot damaged it. Health: ${sys.health}%.`;
+      }
+      sys.status = 'operational';
+      sys.health = Math.min(100, sys.health + 10);
+      return `${sys.name} purged and rebooted successfully. Conditions cleared.`;
+    },
+
+    vent_room(roomId) {
+      const room = Ship.getRoomById(roomId);
+      if (!room) return 'Room not found.';
+      // Clear all conditions tied to systems in this room
+      const systemsInRoom = Ship.systems.filter(s => s.room === roomId);
+      for (const sys of systemsInRoom) {
+        Ship.removeConditionsForSystem(sys.id);
+      }
+      // Cost: drops room O2 significantly
+      room.oxygen = Math.max(5, room.oxygen - 40);
+      return `${room.name} vented. Atmosphere purged — conditions cleared but O2 dropped to ${room.oxygen.toFixed(0)}%.`;
+    },
   }
 };

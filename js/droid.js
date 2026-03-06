@@ -30,6 +30,10 @@ const Droid = {
   recentRepairs: {}, // systemId → { time, status } of last repair (loop prevention)
   mood: 'nervous', // nervous, working, pleased, panicking
 
+  // Physical observations — things REX has seen with his own eyes
+  observations: [],
+  observedRooms: {}, // roomId → last observation time
+
   // Room graph for pathfinding
   roomCenters: {
     bridge: { x: 130, y: 100 },
@@ -118,8 +122,13 @@ const Droid = {
     this.idle = false;
 
     // Set task duration based on type
-    if (type === 'repair') this.taskDuration = 5; // seconds
-    else if (type === 'pickup') this.taskDuration = 1;
+    if (type === 'repair') {
+      // Check if we have the right item — if not, jury-rig takes longer
+      const neededItem = this.systemToItem[targetId];
+      const hasItem = neededItem && this.inventory.find(i => i.id === neededItem);
+      this.task.juryRig = neededItem && !hasItem;
+      this.taskDuration = this.task.juryRig ? 15 : 5; // jury-rig: 15s, normal: 5s
+    } else if (type === 'pickup') this.taskDuration = 1;
     else this.taskDuration = 0;
 
     // Build path to target room
@@ -234,14 +243,18 @@ const Droid = {
       }
     }
 
-    // Priority 3: generic repair (no item needed)
+    // Priority 3: jury-rig or generic repair (no item available)
     for (const sys of broken) {
-      if (!this.systemToItem[sys.id]) {
+      const neededItem = this.systemToItem[sys.id];
+      if (neededItem) {
+        // No item available — jury-rig it
+        Chat.addMessage('droid', `No proper parts for the ${sys.name}, sir, but I'll jury-rig something. It'll take a bit longer.`);
+      } else {
         Chat.addMessage('droid', `The ${sys.name} looks like it could use some work, sir. I'll see what I can do.`);
-        this.assignTask('repair', sys.id, sys.room);
-        Agents.logAction(`REX proactively repairing ${sys.name}`);
-        return;
       }
+      this.assignTask('repair', sys.id, sys.room);
+      Agents.logAction(`REX proactively repairing ${sys.name}`);
+      return;
     }
   },
 
@@ -254,7 +267,6 @@ const Droid = {
       if (task.target === 'coolant') {
         const coolant = Ship.getSystemById('coolant');
         if (coolant.leaking) {
-          // Check if droid has canister
           const canister = this.inventory.find(i => i.id === 'coolant_canister');
           if (canister) {
             Ship.state.coolantLevel = Math.min(100, Ship.state.coolantLevel + 50);
@@ -264,8 +276,11 @@ const Droid = {
             Ship.removeConditionsForSystem('coolant');
             return 'Coolant canister applied and leak sealed! Oh, what a relief!';
           }
-          coolant.leakRate = Math.max(0.5, coolant.leakRate - 0.8);
-          return `Tightened the valve as best I could. Leak rate down to ${coolant.leakRate.toFixed(1)}/s. A coolant canister would do the job properly, sir.`;
+          // Jury-rig: slow the leak significantly but don't fully seal
+          coolant.leakRate = Math.max(0.2, coolant.leakRate * 0.3);
+          Ship.state.coolantLevel = Math.min(100, Ship.state.coolantLevel + 15);
+          Ship.removeConditionsForSystem('coolant');
+          return `Jury-rigged the valve with spare gasket material. Leak down to ${coolant.leakRate.toFixed(1)}/s and topped off a bit. It won't hold forever, sir, but it should buy us time.`;
         }
         return 'The coolant pump seems to be functioning normally. No leak detected.';
       }
@@ -283,7 +298,11 @@ const Droid = {
             Ship.removeConditionsForSystem('hull_patch');
             return `Hull breach sealed! Integrity at ${cargo.hull.toFixed(0)}%. Dreadful business, but it\'s done.`;
           }
-          return 'I need hull sealant to patch this breach, sir. I don\'t have any!';
+          // Jury-rig: partial patch with whatever's available
+          cargo.hull = Math.min(100, cargo.hull + 25);
+          if (cargo.hull > 70) hullSys.status = 'operational';
+          Ship.removeConditionsForSystem('hull_patch');
+          return `Welded some scrap plating over the breach. Hull at ${cargo.hull.toFixed(0)}%. Proper sealant would be better, but this should hold, sir.`;
         }
         return 'The hull panel appears intact. Nothing to repair here.';
       }
@@ -291,7 +310,7 @@ const Droid = {
       // Navigation
       if (task.target === 'navigation') {
         const nav = Ship.getSystemById('navigation');
-        if (nav.status === 'degraded') {
+        if (nav.status === 'degraded' || nav.status !== 'operational') {
           const fuse = this.inventory.find(i => i.id === 'fuse');
           if (fuse) {
             nav.status = 'operational';
@@ -300,7 +319,11 @@ const Droid = {
             Ship.removeConditionsForSystem('navigation');
             return 'Fuse replaced! Navigation should be back to full operation. Oh, thank goodness.';
           }
-          return 'Navigation needs a 30-amp fuse replacement. I don\'t have one, I\'m afraid.';
+          // Jury-rig: bypass the fuse circuit
+          nav.health = Math.min(80, nav.health + 40);
+          if (nav.health > 60) nav.status = 'operational';
+          Ship.removeConditionsForSystem('navigation');
+          return `Bypassed the blown fuse with a wire bridge. Health at ${nav.health}%. It's not ideal — a proper fuse would be much safer, sir.`;
         }
         return 'Navigation appears to be working, sir.';
       }
@@ -350,6 +373,7 @@ const Droid = {
         if (this.waypoints.length === 0) {
           this.moving = false;
           this.currentRoom = this.getNearestRoom();
+          this.observeRoom(this.currentRoom);
           if (this.task && !this.working) {
             this.startWork();
           }
@@ -383,6 +407,61 @@ const Droid = {
     // Update current room
     const room = Ship.getRoomAt(this.x, this.y);
     if (room) this.currentRoom = room.id;
+  },
+
+  // Observe the current room — note anything unusual
+  observeRoom(roomId) {
+    const now = Ship.state.time;
+    // Don't re-observe the same room within 60 seconds
+    if (this.observedRooms[roomId] && now - this.observedRooms[roomId] < 60) return;
+    this.observedRooms[roomId] = now;
+
+    const room = Ship.getRoomById(roomId);
+    if (!room) return;
+    const notes = [];
+
+    // Check systems in this room for anything unusual
+    const roomSystems = Ship.systems.filter(s => s.room === roomId);
+    for (const sys of roomSystems) {
+      if (sys.status !== 'operational' && sys.status !== 'sealed') {
+        notes.push(`${sys.name} looks ${sys.status} — physical damage visible`);
+      }
+      // Check for properties that shouldn't be there (LLM-created weirdness)
+      for (const key of Object.keys(sys)) {
+        if (!['id', 'name', 'room', 'x', 'y', 'status', 'health', 'powerOutput', 'powerDraw',
+              'description', 'coolantLevel', 'leaking', 'leakRate', 'outputRate', 'efficiency'].includes(key)) {
+          notes.push(`${sys.name} has unusual property: ${key} = ${sys[key]}`);
+        }
+      }
+    }
+
+    // Check room conditions
+    const roomConds = Ship.conditions.filter(c => {
+      if (!c.modifiers) return false;
+      return c.modifiers.some(m => m.target.startsWith(`room.${roomId}`)) ||
+             roomSystems.some(s => c.system === s.id);
+    });
+    for (const cond of roomConds) {
+      notes.push(`Detected: ${cond.description}`);
+    }
+
+    // Check room state
+    if (room.hull < 80) notes.push(`Hull damage visible — integrity at ${room.hull.toFixed(0)}%`);
+    if (room.oxygen < 85) notes.push(`Air feels thin — O2 at ${room.oxygen.toFixed(0)}%`);
+    if (!room.powered) notes.push(`Room is dark — no power`);
+
+    // Items on floor
+    const items = Ship.items.filter(i => i.room === roomId && !i.collected);
+    for (const item of items) {
+      notes.push(`Found ${item.name} on the floor`);
+    }
+
+    if (notes.length > 0) {
+      const obs = `[T+${Math.floor(now)}s] ${room.name}: ${notes.join('; ')}`;
+      this.observations.push(obs);
+      // Keep observations manageable
+      if (this.observations.length > 15) this.observations.shift();
+    }
   },
 
   // Get status for agent context

@@ -27,6 +27,7 @@ const DIRECTOR_ARC_SCHEMA = {
     tone: { type: 'string' },
     twist: { type: 'string' },
     win_condition: { type: 'string' },
+    aria_secret: { type: 'string' },
     acts: {
       type: 'array',
       items: {
@@ -42,7 +43,7 @@ const DIRECTOR_ARC_SCHEMA = {
       },
     },
   },
-  required: ['title', 'theme', 'tone', 'twist', 'win_condition', 'acts'],
+  required: ['title', 'theme', 'tone', 'twist', 'win_condition', 'aria_secret', 'acts'],
   additionalProperties: false,
 };
 
