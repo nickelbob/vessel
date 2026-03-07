@@ -80,6 +80,8 @@ const Chat = {
       div.textContent = `REX: ${text}`;
     } else if (type === 'player') {
       div.textContent = `You: ${text}`;
+    } else if (type === 'ambient') {
+      div.textContent = text;
     } else {
       div.textContent = `[${text}]`;
     }

@@ -18,6 +18,7 @@ const Droid = {
   taskProgress: 0,
   taskDuration: 0,
   working: false,
+  completing: false,
   idle: true,
 
   // Inventory
@@ -29,6 +30,11 @@ const Droid = {
   thinkInterval: 15, // seconds between proactive checks when idle
   recentRepairs: {}, // systemId → { time, status } of last repair (loop prevention)
   mood: 'nervous', // nervous, working, pleased, panicking
+
+  // Ambient chatter
+  ambientTimer: 0,
+  ambientInterval: 25, // seconds between ambient comments
+  ambientRunning: false,
 
   // Physical observations — things REX has seen with his own eyes
   observations: [],
@@ -158,15 +164,38 @@ const Droid = {
     this.mood = 'working';
   },
 
-  completeTask() {
-    if (!this.task) return;
+  async completeTask() {
+    if (!this.task) { this.completing = false; return; }
 
-    const result = this.executeTask(this.task);
-    if (result) {
-      Chat.addMessage('system', `REX: ${result}`);
+    let resultText = null;
+
+    if (this.task.type === 'repair') {
+      // LLM-driven repair
+      const llmResult = await Agents.callRexRepair(this.task);
+      if (llmResult) {
+        resultText = llmResult.narration;
+        Chat.addMessage('droid', llmResult.narration);
+      } else {
+        // Fallback: generic repair
+        const sys = Ship.getSystemById(this.task.target);
+        if (sys && sys.status !== 'operational') {
+          sys.health = Math.min(100, sys.health + 30);
+          if (sys.health > 70) sys.status = 'operational';
+          Ship.removeConditionsForSystem(this.task.target);
+          resultText = `Repaired ${sys.name}. Health: ${sys.health}%.`;
+        } else {
+          resultText = `${sys?.name || 'System'} doesn't seem to need repairs.`;
+        }
+        Chat.addMessage('droid', resultText);
+      }
+    } else {
+      resultText = this.executeTask(this.task);
+      if (resultText) {
+        Chat.addMessage('system', `REX: ${resultText}`);
+      }
     }
 
-    // Track what we just repaired — store the status it had so we can detect new breaks
+    // Track what we just repaired
     if (this.task.type === 'repair' && this.task.target) {
       const sys = Ship.getSystemById(this.task.target);
       this.recentRepairs[this.task.target] = {
@@ -176,10 +205,11 @@ const Droid = {
     }
     this.task = null;
     this.working = false;
+    this.completing = false;
     this.taskProgress = 0;
     this.mood = 'pleased';
 
-    // Auto-continue with pending task (e.g., pickup → repair chain)
+    // Auto-continue with pending task
     if (this.pendingTask) {
       const next = this.pendingTask;
       this.pendingTask = null;
@@ -189,6 +219,7 @@ const Droid = {
 
     this.idle = true;
     Agents.logAction(`REX completed task`);
+    Agents.checkDiaryTrigger('firstRepair', `First repair completed: ${resultText || 'system fixed'}`);
 
     // Proactively look for next problem to fix
     setTimeout(() => this.thinkAboutNextTask(), 2000);
@@ -259,86 +290,6 @@ const Droid = {
   },
 
   executeTask(task) {
-    if (task.type === 'repair') {
-      const sys = Ship.getSystemById(task.target);
-      if (!sys) return 'I can\'t find that system!';
-
-      // Coolant pump repair
-      if (task.target === 'coolant') {
-        const coolant = Ship.getSystemById('coolant');
-        if (coolant.leaking) {
-          const canister = this.inventory.find(i => i.id === 'coolant_canister');
-          if (canister) {
-            Ship.state.coolantLevel = Math.min(100, Ship.state.coolantLevel + 50);
-            coolant.leaking = false;
-            coolant.leakRate = 0;
-            this.inventory = this.inventory.filter(i => i !== canister);
-            Ship.removeConditionsForSystem('coolant');
-            return 'Coolant canister applied and leak sealed! Oh, what a relief!';
-          }
-          // Jury-rig: slow the leak significantly but don't fully seal
-          coolant.leakRate = Math.max(0.2, coolant.leakRate * 0.3);
-          Ship.state.coolantLevel = Math.min(100, Ship.state.coolantLevel + 15);
-          Ship.removeConditionsForSystem('coolant');
-          return `Jury-rigged the valve with spare gasket material. Leak down to ${coolant.leakRate.toFixed(1)}/s and topped off a bit. It won't hold forever, sir, but it should buy us time.`;
-        }
-        return 'The coolant pump seems to be functioning normally. No leak detected.';
-      }
-
-      // Hull patch
-      if (task.target === 'hull_patch') {
-        const cargo = Ship.getRoomById('cargo');
-        const hullSys = Ship.getSystemById('hull_patch');
-        if (cargo.hull < 100 || hullSys.status === 'damaged') {
-          const sealant = this.inventory.find(i => i.id === 'sealant');
-          if (sealant) {
-            cargo.hull = Math.min(100, cargo.hull + 50);
-            hullSys.status = 'operational';
-            this.inventory = this.inventory.filter(i => i !== sealant);
-            Ship.removeConditionsForSystem('hull_patch');
-            return `Hull breach sealed! Integrity at ${cargo.hull.toFixed(0)}%. Dreadful business, but it\'s done.`;
-          }
-          // Jury-rig: partial patch with whatever's available
-          cargo.hull = Math.min(100, cargo.hull + 25);
-          if (cargo.hull > 70) hullSys.status = 'operational';
-          Ship.removeConditionsForSystem('hull_patch');
-          return `Welded some scrap plating over the breach. Hull at ${cargo.hull.toFixed(0)}%. Proper sealant would be better, but this should hold, sir.`;
-        }
-        return 'The hull panel appears intact. Nothing to repair here.';
-      }
-
-      // Navigation
-      if (task.target === 'navigation') {
-        const nav = Ship.getSystemById('navigation');
-        if (nav.status === 'degraded' || nav.status !== 'operational') {
-          const fuse = this.inventory.find(i => i.id === 'fuse');
-          if (fuse) {
-            nav.status = 'operational';
-            nav.health = 100;
-            this.inventory = this.inventory.filter(i => i !== fuse);
-            Ship.removeConditionsForSystem('navigation');
-            return 'Fuse replaced! Navigation should be back to full operation. Oh, thank goodness.';
-          }
-          // Jury-rig: bypass the fuse circuit
-          nav.health = Math.min(80, nav.health + 40);
-          if (nav.health > 60) nav.status = 'operational';
-          Ship.removeConditionsForSystem('navigation');
-          return `Bypassed the blown fuse with a wire bridge. Health at ${nav.health}%. It's not ideal — a proper fuse would be much safer, sir.`;
-        }
-        return 'Navigation appears to be working, sir.';
-      }
-
-      // Generic repair for any non-operational system
-      if (sys.status !== 'operational' && sys.status !== 'sealed') {
-        sys.health = Math.min(100, sys.health + 30);
-        if (sys.health > 70) sys.status = 'operational';
-        Ship.removeConditionsForSystem(task.target);
-        return `Repaired ${sys.name}. Health now at ${sys.health.toFixed(0)}%. Not my finest work, but it should hold.`;
-      }
-
-      return `${sys.name} doesn\'t seem to need repairs at the moment, sir.`;
-    }
-
     if (task.type === 'pickup') {
       const item = Ship.items.find(i => i.id === task.target && !i.collected);
       if (item) {
@@ -386,9 +337,10 @@ const Droid = {
     }
 
     // Working on task
-    if (this.working && this.task) {
+    if (this.working && this.task && !this.completing) {
       this.taskProgress += dt;
       if (this.taskProgress >= this.taskDuration) {
+        this.completing = true; // synchronous guard against re-entry
         this.completeTask();
       }
     }
@@ -402,6 +354,17 @@ const Droid = {
       }
     } else {
       this.lastThink = 0;
+    }
+
+    // Ambient chatter when idle
+    this.ambientTimer += dt;
+    if (this.ambientTimer >= this.ambientInterval && !this.ambientRunning) {
+      this.ambientTimer = 0;
+      this.ambientInterval = 20 + Math.random() * 20; // 20-40s, varies
+      if (this.idle || this.working) {
+        this.ambientRunning = true;
+        Agents.callRexAmbient().finally(() => { this.ambientRunning = false; });
+      }
     }
 
     // Update current room

@@ -351,20 +351,103 @@ const Ship = {
     }
   },
 
-  initScenario() {
+  initScenario(setup) {
     // Clear any leftover state
     this.conditions = [];
     this.sensorOverrides = {};
 
-    // Start calm — everything works, minor hints of trouble
-    const coolant = this.getSystemById('coolant');
-    coolant.leaking = true;
-    coolant.leakRate = 0.5;
-    this.state.coolantLevel = 90;
+    // Reset all systems to operational defaults
+    for (const sys of this.systems) {
+      sys.status = 'operational';
+      sys.health = 100;
+      if (sys.id === 'coolant') { sys.leaking = false; sys.leakRate = 0; }
+      if (sys.id === 'reactor') { sys.powerOutput = 100; }
+    }
+    for (const room of this.rooms) {
+      room.oxygen = 100; room.hull = 100; room.powered = true;
+    }
+    this.state.coolantLevel = 100;
+    this.state.totalPower = 100;
+    this.state.reactorTemp = 80;
+    this.state.driftSpeed = 0;
+    this.state.driftDistance = 1000;
 
-    const nav = this.getSystemById('navigation');
-    nav.status = 'degraded';
-    nav.health = 70;
+    if (!setup) {
+      // Fallback: hardcoded start
+      const coolant = this.getSystemById('coolant');
+      coolant.leaking = true;
+      coolant.leakRate = 0.5;
+      this.state.coolantLevel = 90;
+      const nav = this.getSystemById('navigation');
+      nav.status = 'degraded';
+      nav.health = 70;
+      this.state.driftSpeed = 0;
+      this.state.reactorTemp = 85;
+      return;
+    }
+
+    // Apply Director-generated setup
+    // Initial damage
+    if (setup.initial_damage) {
+      for (const dmg of setup.initial_damage) {
+        const sys = this.getSystemById(dmg.system);
+        if (sys) {
+          sys.status = dmg.status || 'degraded';
+          if (dmg.system === 'coolant' && (dmg.status === 'degraded' || dmg.status === 'warning')) {
+            sys.leaking = true;
+            sys.leakRate = dmg.status === 'warning' ? 0.8 : 0.5;
+            this.state.coolantLevel = 85;
+          }
+          if (dmg.system === 'navigation') {
+            sys.health = dmg.status === 'warning' ? 50 : 70;
+          }
+        }
+      }
+    }
+
+    // Item placement
+    if (setup.item_placement) {
+      for (const placement of setup.item_placement) {
+        const item = this.items.find(i => i.id === placement.id);
+        const room = this.getRoomById(placement.room);
+        if (item && room) {
+          item.room = placement.room;
+          // Place within room bounds
+          item.x = room.x + 20 + Math.random() * (room.w - 40);
+          item.y = room.y + 20 + Math.random() * (room.h - 40);
+        }
+      }
+    }
+
+    // Initial conditions
+    if (setup.initial_conditions) {
+      for (const cond of setup.initial_conditions) {
+        this.addCondition(cond);
+      }
+    }
+
+    // Lore hooks
+    if (setup.lore_hooks) {
+      if (setup.lore_hooks.nav_entry) {
+        this.records.navigation_log.push({
+          date: '2193-03-04',
+          entry: setup.lore_hooks.nav_entry,
+        });
+      }
+      if (setup.lore_hooks.comms_entry) {
+        this.records.comms_log.push({
+          date: '2193-03-04',
+          from: setup.lore_hooks.comms_entry.from,
+          message: setup.lore_hooks.comms_entry.message,
+        });
+      }
+      if (setup.lore_hooks.diary_seed) {
+        this.records.captains_diary.push({
+          date: '2193-02-13',
+          entry: setup.lore_hooks.diary_seed,
+        });
+      }
+    }
 
     this.state.driftSpeed = 0;
     this.state.reactorTemp = 85;

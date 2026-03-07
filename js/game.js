@@ -14,6 +14,7 @@ const Game = {
   tickTimer: 0,
   paused: false,
   diaryOpen: false,
+  diaryNotification: false,
 
   init() {
     this.canvas = document.getElementById('game-canvas');
@@ -137,6 +138,10 @@ const Game = {
       if (room && room.oxygen < 30) {
         this.player.health -= (30 - room.oxygen) * 0.03;
       }
+      // Diary: close scrape
+      if (this.player.health < 30 || Ship.state.globalOxygen < 20 || Ship.state.driftDistance < 100) {
+        Agents.checkDiaryTrigger('closeScrape', `Close call — health ${this.player.health.toFixed(0)}%, O2 ${Ship.state.globalOxygen.toFixed(0)}%, drift ${Ship.state.driftDistance.toFixed(0)}m`);
+      }
       if (this.player.health <= 0) {
         Ship.state.gameOver = true;
         Ship.state.gameOverReason = 'You suffocated.';
@@ -149,6 +154,17 @@ const Game = {
 
       // Run Director agent periodically
       Agents.runDirector();
+
+      // ARIA watches for threshold crossings
+      Agents.checkThresholds(this.tickTimer + dt);
+    }
+
+    // Ship ambient events (independent of tick timer)
+    Agents.shipAmbient.timer += dt;
+    const ambientInterval = this.getAmbientInterval();
+    if (Agents.shipAmbient.timer >= ambientInterval) {
+      Agents.shipAmbient.timer = 0;
+      Agents.runShipAmbient();
     }
 
     this.updateHUD();
@@ -203,14 +219,26 @@ const Game = {
       prompt.textContent = `[E] Pick up ${item.name}`;
     } else if (sys) {
       prompt.textContent = `[E] Interact: ${sys.name} (${sys.status})`;
+    } else if (this.diaryNotification) {
+      prompt.textContent = '[J] New diary entry';
+      prompt.style.color = '#c8a050';
     } else {
       prompt.textContent = 'WASD move | E interact | J diary | TAB or / chat | ESC pause';
+      prompt.style.color = '';
     }
   },
 
   // Keep game world at 780x480 but scale canvas rendering to fill available space
   BASE_W: 780,
   BASE_H: 480,
+
+  getAmbientInterval() {
+    const tension = Agents.directorState.tension;
+    if (tension === 'critical') return 20;
+    if (tension === 'high') return 30;
+    if (tension === 'rising') return 40;
+    return 50;
+  },
 
   resizeCanvas() {
     const rect = this.canvas.getBoundingClientRect();
@@ -251,6 +279,7 @@ const Game = {
     const overlay = document.getElementById('diary-overlay');
     if (this.diaryOpen) {
       overlay.classList.add('open');
+      this.diaryNotification = false;
       this.renderDiary();
       const diary = document.getElementById('diary');
       diary.scrollTop = diary.scrollHeight;

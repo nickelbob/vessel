@@ -15,6 +15,8 @@ const AGENT_MODELS = {
   systems: 'claude-haiku-4-5-20251001',
   aria: 'claude-sonnet-4-20250514',
   rex: 'claude-haiku-4-5-20251001',
+  rex_ambient: 'claude-haiku-4-5-20251001',
+  ship_ambient: 'claude-haiku-4-5-20251001',
 };
 
 // --- JSON Schemas for structured output agents ---
@@ -28,6 +30,83 @@ const DIRECTOR_ARC_SCHEMA = {
     twist: { type: 'string' },
     win_condition: { type: 'string' },
     aria_secret: { type: 'string' },
+    setup: {
+      type: 'object',
+      properties: {
+        initial_damage: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              system: { type: 'string' },
+              status: { type: 'string' },
+              detail: { type: 'string' },
+            },
+            required: ['system', 'status', 'detail'],
+            additionalProperties: false,
+          },
+        },
+        item_placement: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              room: { type: 'string' },
+            },
+            required: ['id', 'room'],
+            additionalProperties: false,
+          },
+        },
+        initial_conditions: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              system: { type: ['string', 'null'] },
+              description: { type: 'string' },
+              modifiers: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    target: { type: 'string' },
+                    op: { type: 'string' },
+                    value: { type: 'number' },
+                  },
+                  required: ['target', 'op', 'value'],
+                  additionalProperties: false,
+                },
+              },
+              duration: { type: ['number', 'null'] },
+            },
+            required: ['id', 'description', 'modifiers'],
+            additionalProperties: false,
+          },
+        },
+        lore_hooks: {
+          type: 'object',
+          properties: {
+            nav_entry: { type: 'string' },
+            comms_entry: {
+              type: 'object',
+              properties: {
+                from: { type: 'string' },
+                message: { type: 'string' },
+              },
+              required: ['from', 'message'],
+              additionalProperties: false,
+            },
+            diary_seed: { type: 'string' },
+          },
+          required: ['nav_entry', 'comms_entry', 'diary_seed'],
+          additionalProperties: false,
+        },
+      },
+      required: ['initial_damage', 'item_placement', 'initial_conditions', 'lore_hooks'],
+      additionalProperties: false,
+    },
     acts: {
       type: 'array',
       items: {
@@ -43,7 +122,7 @@ const DIRECTOR_ARC_SCHEMA = {
       },
     },
   },
-  required: ['title', 'theme', 'tone', 'twist', 'win_condition', 'aria_secret', 'acts'],
+  required: ['title', 'theme', 'tone', 'twist', 'win_condition', 'aria_secret', 'setup', 'acts'],
   additionalProperties: false,
 };
 
@@ -141,11 +220,37 @@ const SYSTEMS_SCHEMA = {
   additionalProperties: false,
 };
 
+const REX_REPAIR_SCHEMA = {
+  type: 'object',
+  properties: {
+    narration: { type: 'string' },
+    changes: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          target: { type: 'string' },
+          op: { type: 'string' },
+          value: { type: ['string', 'number', 'boolean'] },
+        },
+        required: ['target', 'op', 'value'],
+        additionalProperties: false,
+      },
+    },
+    consume_item: { type: ['string', 'null'] },
+    remove_conditions: { type: 'boolean' },
+    success: { type: 'boolean' },
+  },
+  required: ['narration', 'changes', 'consume_item', 'remove_conditions', 'success'],
+  additionalProperties: false,
+};
+
 // Map agent+schema combos
 const JSON_SCHEMAS = {
   director_arc: DIRECTOR_ARC_SCHEMA,
   director_tick: DIRECTOR_TICK_SCHEMA,
   systems: SYSTEMS_SCHEMA,
+  rex_repair: REX_REPAIR_SCHEMA,
 };
 
 // --- Logging ---
@@ -168,12 +273,16 @@ const conversations = {
   aria: [],
   systems: [],
   rex: [],
+  rex_ambient: [],
+  ship_ambient: [],
 };
 
 const MAX_HISTORY = {
   director: 10,
   aria: 20,
   systems: 10,
+  rex_ambient: 4,
+  ship_ambient: 4,
 };
 
 app.post('/api/chat', async (req, res) => {
@@ -259,6 +368,8 @@ app.post('/api/reset', (req, res) => {
   conversations.aria = [];
   conversations.systems = [];
   conversations.rex = [];
+  conversations.rex_ambient = [];
+  conversations.ship_ambient = [];
   log('server', 'RESET', 'All conversations cleared');
   res.json({ ok: true });
 });

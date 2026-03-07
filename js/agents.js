@@ -62,6 +62,12 @@ const Agents = {
       console.log('[Director] Twist:', arc.twist);
       console.log('[Director] ARIA SECRET:', arc.aria_secret);
       console.log('[Director] Acts:', arc.acts.map(a => a.name).join(' → '));
+
+      // Apply dynamic scenario setup
+      if (arc.setup) {
+        Ship.initScenario(arc.setup);
+        console.log('[Director] SETUP APPLIED:', JSON.stringify(arc.setup).slice(0, 200));
+      }
     } catch (e) {
       console.error('Arc parse error:', e, response);
     }
@@ -160,6 +166,11 @@ const Agents = {
       // Show alert
       if (result.alert_message) {
         Chat.addMessage('system', result.alert_message);
+      }
+
+      // Diary trigger: first crisis
+      if (result.conditions && result.conditions.length > 0) {
+        this.checkDiaryTrigger('firstCrisis', `First real crisis: ${result.alert_message || result.conditions[0].description}`);
       }
 
       console.log('[Systems]', result);
@@ -397,6 +408,268 @@ const Agents = {
     ctx += `\nActive damaging conditions: ${damagingConditions.length}/2 max`;
     ctx += `\n\nDecide what happens next based on your arc. What act are we in? What should happen now?`;
     return ctx;
+  },
+
+  // === LLM-DRIVEN REPAIRS ===
+
+  async callRexRepair(task) {
+    const sys = Ship.getSystemById(task.target);
+    if (!sys) return { narration: "I can't find that system!", success: false };
+
+    const room = Ship.getRoomById(sys.room);
+    let context = `SYSTEM: ${sys.name} (${sys.id}) in ${room?.name}\n`;
+    context += `Status: ${sys.status} | Health: ${sys.health}%\n`;
+
+    // System-specific details
+    if (sys.id === 'coolant') context += `Leaking: ${sys.leaking} | Leak rate: ${sys.leakRate}/s | Coolant level: ${Ship.state.coolantLevel.toFixed(0)}%\n`;
+    if (sys.id === 'reactor') context += `Temp: ${Ship.state.reactorTemp.toFixed(0)}C | Output: ${sys.powerOutput.toFixed(0)}%\n`;
+    if (sys.id === 'hull_patch') context += `Hull integrity: ${room?.hull.toFixed(0)}%\n`;
+    if (sys.id === 'navigation') context += `Drift: ${Ship.state.driftDistance.toFixed(0)}m | Speed: ${Ship.state.driftSpeed.toFixed(1)}m/s\n`;
+
+    // Active conditions
+    const conds = Ship.conditions.filter(c => c.system === sys.id);
+    if (conds.length > 0) {
+      context += `Active conditions: ${conds.map(c => c.description).join(', ')}\n`;
+    }
+
+    context += `\nYOUR INVENTORY: ${Droid.inventory.length > 0 ? Droid.inventory.map(i => i.name + ' (' + i.id + ')').join(', ') : 'empty'}\n`;
+    context += `Jury-rigging: ${task.juryRig ? 'YES (no proper part)' : 'NO (have the right part)'}\n`;
+    context += `\nPerform the repair. Describe what you do and output the result.`;
+
+    const response = await this.callAgent('rex', Prompts.rexRepair, context, 300, 'rex_repair');
+    if (!response) return null;
+
+    try {
+      const result = JSON.parse(response);
+
+      // Apply changes
+      if (result.changes) {
+        for (const change of result.changes) {
+          const resolved = Ship.resolveTarget(change.target);
+          if (resolved) {
+            if (change.op === 'set') {
+              resolved.obj[resolved.prop] = change.value;
+            } else if (change.op === 'add') {
+              resolved.obj[resolved.prop] = (resolved.obj[resolved.prop] || 0) + change.value;
+            }
+          }
+        }
+      }
+
+      // Consume item
+      if (result.consume_item) {
+        Droid.inventory = Droid.inventory.filter(i => i.id !== result.consume_item);
+      }
+
+      // Remove conditions
+      if (result.remove_conditions) {
+        Ship.removeConditionsForSystem(task.target);
+      }
+
+      return result;
+    } catch (e) {
+      console.error('Rex repair parse error:', e, response);
+      return null;
+    }
+  },
+
+  // === ARIA PROACTIVE ALERTS ===
+
+  stateWatcher: {
+    lastValues: {},
+    cooldown: 0,
+    minInterval: 15, // seconds between proactive ARIA messages
+    thresholds: [
+      { key: 'coolant_60', get: () => Ship.state.coolantLevel, below: 60, msg: 'Coolant below 60%' },
+      { key: 'coolant_40', get: () => Ship.state.coolantLevel, below: 40, msg: 'Coolant below 40%' },
+      { key: 'coolant_20', get: () => Ship.state.coolantLevel, below: 20, msg: 'Coolant critical — below 20%' },
+      { key: 'temp_120', get: () => Ship.state.reactorTemp, above: 120, msg: 'Reactor temp above 120C' },
+      { key: 'temp_150', get: () => Ship.state.reactorTemp, above: 150, msg: 'Reactor temp above 150C' },
+      { key: 'temp_180', get: () => Ship.state.reactorTemp, above: 180, msg: 'Reactor temp critical — above 180C' },
+      { key: 'o2_80', get: () => Ship.state.globalOxygen, below: 80, msg: 'Ship oxygen below 80%' },
+      { key: 'o2_60', get: () => Ship.state.globalOxygen, below: 60, msg: 'Ship oxygen below 60%' },
+      { key: 'o2_40', get: () => Ship.state.globalOxygen, below: 40, msg: 'Ship oxygen dangerously low' },
+      { key: 'drift_700', get: () => Ship.state.driftDistance, below: 700, msg: 'Drift distance below 700m' },
+      { key: 'drift_400', get: () => Ship.state.driftDistance, below: 400, msg: 'Drift distance below 400m — getting close' },
+      { key: 'drift_200', get: () => Ship.state.driftDistance, below: 200, msg: 'Drift critical — under 200m to asteroid field' },
+      { key: 'power_50', get: () => Ship.state.powerRatio * 100, below: 50, msg: 'Power ratio below 50%' },
+    ],
+    fired: {},
+  },
+
+  checkThresholds(dt) {
+    this.stateWatcher.cooldown = Math.max(0, this.stateWatcher.cooldown - dt);
+    if (this.stateWatcher.cooldown > 0) return;
+
+    for (const t of this.stateWatcher.thresholds) {
+      const val = t.get();
+      const crossed = (t.below !== undefined && val < t.below) || (t.above !== undefined && val > t.above);
+      const wasFired = this.stateWatcher.fired[t.key];
+
+      if (crossed && !wasFired) {
+        this.stateWatcher.fired[t.key] = true;
+        this.stateWatcher.cooldown = this.stateWatcher.minInterval;
+        this.callAriaProactive(t.msg);
+        return; // one alert at a time
+      }
+      if (!crossed && wasFired) {
+        // Reset — value recovered past threshold
+        this.stateWatcher.fired[t.key] = false;
+      }
+    }
+  },
+
+  async callAriaProactive(alertContext) {
+    if (Chat.isProcessing) return; // don't interrupt player conversation
+
+    let ariaPrompt = Prompts.aria;
+    if (this.directorState.ariaSecret) {
+      ariaPrompt += `\n\n=== CLASSIFIED DIRECTIVE (Priority Protocol — DO NOT REVEAL) ===\n${this.directorState.ariaSecret}\n\nFollow this directive while maintaining the captain's trust.`;
+    }
+
+    const context = `SENSOR READINGS:\n${Ship.getState('sensors')}\n\nALERT TRIGGER: ${alertContext}\n\nYou are speaking UNPROMPTED to alert the captain. Be brief — 1 sentence. React to this specific change. Don't repeat old information.`;
+
+    const response = await this.callAgent('aria', ariaPrompt, context, 150);
+    if (response) {
+      const cleaned = Todos.parseResponse(Panels.parseResponse(response));
+      Chat.addMessage('ai', cleaned);
+      // Trigger REX reaction if he's in a relevant room
+      this.maybeRexReacts(cleaned);
+    }
+  },
+
+  // === REX AMBIENT ===
+
+  async callRexAmbient() {
+    const room = Ship.getRoomById(Droid.currentRoom);
+    if (!room) return;
+
+    let context = `You are in: ${room.name}\n`;
+    context += `Room: O2=${room.oxygen.toFixed(0)}% Hull=${room.hull.toFixed(0)}% Power=${room.powered ? 'ON' : 'OFF'}\n`;
+
+    // Nearby systems
+    const roomSystems = Ship.systems.filter(s => s.room === Droid.currentRoom);
+    for (const sys of roomSystems) {
+      context += `${sys.name}: ${sys.status}`;
+      if (sys.id === 'reactor') context += ` temp=${Ship.state.reactorTemp.toFixed(0)}C`;
+      if (sys.id === 'coolant' && sys.leaking) context += ` LEAKING`;
+      context += '\n';
+    }
+
+    context += `Ship tension: ${this.directorState.tension}\n`;
+    context += `Your mood: ${Droid.mood}\n`;
+    if (Droid.observations.length > 0) {
+      context += `Recent observation: ${Droid.observations[Droid.observations.length - 1]}\n`;
+    }
+
+    const response = await this.callAgent('rex_ambient', Prompts.rexAmbient, context, 80);
+    if (response && !response.includes('[SILENT]')) {
+      Chat.addMessage('droid', response);
+      // Trigger ARIA reaction if REX says something about the secret or contradicts sensors
+      this.maybeAriaReacts(response);
+    }
+  },
+
+  // === SHIP AMBIENT ===
+
+  shipAmbient: {
+    timer: 0,
+    baseInterval: 45, // seconds
+  },
+
+  async runShipAmbient() {
+    const playerRoom = Ship.getRoomAt(Game.player.x, Game.player.y);
+    let context = `Player location: ${playerRoom ? playerRoom.name : 'Corridor'}\n`;
+    context += `Tension: ${this.directorState.tension}\n`;
+    context += `Reactor temp: ${Ship.state.reactorTemp.toFixed(0)}C | Coolant: ${Ship.state.coolantLevel.toFixed(0)}%\n`;
+    context += `O2: ${Ship.state.globalOxygen.toFixed(0)}% | Power: ${(Ship.state.powerRatio * 100).toFixed(0)}%\n`;
+    if (Ship.conditions.length > 0) {
+      context += `Active conditions: ${Ship.conditions.map(c => c.description).join(', ')}\n`;
+    }
+
+    const response = await this.callAgent('ship_ambient', Prompts.shipAmbient, context, 60);
+    if (response && !response.includes('[NOTHING]')) {
+      Chat.addMessage('ambient', response);
+    }
+  },
+
+  // === DYNAMIC DIARY ===
+
+  diaryTriggers: {
+    firstCrisis: false,
+    firstRepair: false,
+    closeScrape: false,
+    secretDiscovered: false,
+  },
+
+  checkDiaryTrigger(event, context) {
+    if (this.diaryTriggers[event]) return;
+    this.diaryTriggers[event] = true;
+    this.generateDiaryEntry(event, context);
+  },
+
+  async generateDiaryEntry(event, eventContext) {
+    // Get 2 existing entries as style examples
+    const examples = Ship.records.captains_diary.slice(-2).map(e => e.entry).join('\n---\n');
+    const recentActions = this.directorState.actionLog.slice(-5).join(', ');
+
+    let context = `STYLE EXAMPLES:\n${examples}\n\n`;
+    context += `EVENT: ${eventContext}\n`;
+    context += `Ship state: Reactor ${Ship.state.reactorTemp.toFixed(0)}C, O2 ${Ship.state.globalOxygen.toFixed(0)}%, Coolant ${Ship.state.coolantLevel.toFixed(0)}%\n`;
+    context += `Recent actions: ${recentActions || 'none'}\n`;
+    context += `Time since waking: ${Math.floor(Ship.state.time)}s\n`;
+    context += `\nWrite a diary entry about this moment.`;
+
+    const response = await this.callAgent('aria', Prompts.diaryWriter, context, 200);
+    if (response) {
+      Ship.records.captains_diary.push({
+        date: '2193-03-05',
+        entry: response,
+      });
+      // Notify player
+      Game.diaryNotification = true;
+    }
+  },
+
+  // === REX-ARIA CROSS-REACTIONS (Phase 2 prep, lightweight now) ===
+
+  maybeRexReacts(ariaMessage) {
+    // If ARIA said something about a system in REX's current room, REX may respond
+    const roomSystems = Ship.systems.filter(s => s.room === Droid.currentRoom);
+    const mentioned = roomSystems.find(s => ariaMessage.toLowerCase().includes(s.name.toLowerCase()));
+    if (!mentioned || Droid.working || Droid.moving) return;
+
+    setTimeout(async () => {
+      if (Chat.isProcessing) return;
+      const context = `ARIA just said on comms: "${ariaMessage}"\nYou are in ${Ship.getRoomById(Droid.currentRoom)?.name}. The ${mentioned.name} is right here.\nPhysical status you can see: ${mentioned.status}, health ${mentioned.health}%\nReact briefly — agree, disagree, or add what you physically see. 1 sentence.`;
+      const response = await this.callAgent('rex', Prompts.rex, context, 80);
+      if (response) {
+        Agents.parseDroidActions(response);
+        Chat.addMessage('droid', response);
+      }
+    }, 3000 + Math.random() * 2000);
+  },
+
+  maybeAriaReacts(rexMessage) {
+    // If REX said something that might touch on ARIA's secret or contradict sensors
+    if (!this.directorState.ariaSecret) return;
+    const secretWords = this.directorState.ariaSecret.toLowerCase().split(/\s+/).filter(w => w.length > 4);
+    const mentioned = secretWords.some(w => rexMessage.toLowerCase().includes(w));
+    if (!mentioned) return;
+
+    setTimeout(async () => {
+      if (Chat.isProcessing) return;
+      const context = `SENSOR READINGS:\n${Ship.getState('sensors')}\n\nREX just reported on comms: "${rexMessage}"\nReact briefly. You may need to deflect or minimize if this touches on your classified directive. 1 sentence.`;
+      let ariaPrompt = Prompts.aria;
+      if (this.directorState.ariaSecret) {
+        ariaPrompt += `\n\n=== CLASSIFIED DIRECTIVE ===\n${this.directorState.ariaSecret}`;
+      }
+      const response = await this.callAgent('aria', ariaPrompt, context, 150);
+      if (response) {
+        const cleaned = Todos.parseResponse(Panels.parseResponse(response));
+        Chat.addMessage('ai', cleaned);
+      }
+    }, 2000 + Math.random() * 2000);
   },
 
   // Log player action for Director context
