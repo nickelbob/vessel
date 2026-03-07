@@ -5,6 +5,7 @@ const Chat = {
   input: null,
   isProcessing: false,
   useRealAI: true, // set to false to use stubs
+  loading: true, // suppress speech during loading
 
   init() {
     this.container = document.getElementById('chat-messages');
@@ -18,32 +19,96 @@ const Chat = {
       if (!this.isProcessing) this.sendMessage();
     });
 
+    Speech.init();
     this.addMessage('system', 'ARIA online. Systems check in progress...');
 
-    // Wait for Director to plan narrative arc, THEN give ARIA's opening
+    // Instant greeting while Director plans the scenario
+    this.addMessage('ai', "Good morning, Captain. Welcome back from cryo. Give me a moment to run diagnostics...");
+
+    // Director plans arc + scenario, then ARIA gives a unique situational briefing
     if (this.useRealAI) {
-      this.getInitialMessage();
-    } else {
-      this.addMessage('ai', "Good morning, Captain. Systems are mostly nominal. Minor coolant fluctuation in Engineering and navigation could use a tune-up, but nothing urgent. Take a look around — REX is in Engineering if you need him.");
+      this.getInitialBriefing();
     }
   },
 
-  async getInitialMessage() {
-    // Wait for Director arc to be planned first
-    this.addMessage('system', 'Running diagnostics...');
-    await Agents.initDirectorArc();
+  setLoadingProgress(percent, status) {
+    const fill = document.getElementById('loading-bar-fill');
+    const text = document.getElementById('loading-status');
+    if (fill) fill.style.width = percent + '%';
+    if (text) text.textContent = status;
+  },
 
+  dismissLoading() {
+    const overlay = document.getElementById('loading-overlay');
+    if (!overlay) return;
+    overlay.classList.add('fade-out');
+    setTimeout(() => overlay.classList.add('hidden'), 600);
+  },
+
+  async getInitialBriefing() {
+    this.setLoadingProgress(10, 'Planning scenario...');
+    await Agents.initDirectorArc();
+    this.setLoadingProgress(50, 'Scenario ready. Waking ARIA...');
+
+    // If Director didn't set up a scenario, use hardcoded fallback
+    const hasDamage = Ship.systems.some(s => s.status !== 'operational' || (s.id === 'coolant' && s.leaking));
+    if (!hasDamage) {
+      Ship.initScenario();
+    }
+
+    this.setLoadingProgress(60, 'ARIA running diagnostics...');
     const removeThinking = this.showThinking('ARIA');
-    let response = await Agents.callAria("I just woke up from cryo. How's the ship? Give me a calm overview — no rush. (Remember to add TODO items for anything that needs fixing.)");
+    let response = await Agents.callAria("I just woke up from cryo. What's the ship status? Brief me. (Remember to add TODO items for anything that needs attention.)");
     removeThinking();
+    this.setLoadingProgress(90, 'Systems online.');
     if (response) {
       this.parseActions(response);
       response = Todos.parseResponse(response);
       response = Panels.parseResponse(response);
       this.addMessage('ai', response);
-    } else {
-      this.addMessage('ai', "Good morning, Captain. Mostly nominal. Small coolant fluctuation in Engineering, navigation needs a fuse. Nothing urgent yet. REX is standing by in Engineering.");
     }
+
+    this._briefingResponse = response;
+    this.setLoadingProgress(100, 'Ready.');
+
+    // Dismiss loading screen, then show diary as the intro
+    this.dismissLoading();
+
+    // Open diary overlay with "Begin" button at the bottom
+    Game.renderDiary();
+    const diaryOverlay = document.getElementById('diary-overlay');
+    const diaryEl = document.getElementById('diary');
+    diaryOverlay.classList.add('open');
+
+    // Hide the normal close button, add a Begin button
+    const diaryClose = document.getElementById('diary-close');
+    if (diaryClose) diaryClose.style.display = 'none';
+    const beginBtn = document.createElement('button');
+    beginBtn.id = 'diary-begin';
+    beginBtn.textContent = 'Begin';
+    beginBtn.style.cssText = 'display:block;margin:20px auto 0;padding:10px 30px;background:none;border:1px solid #c8a050;color:#c8a050;font-family:Courier New,monospace;font-size:14px;letter-spacing:2px;cursor:pointer;text-transform:uppercase;';
+    diaryEl.appendChild(beginBtn);
+
+    // Scroll to bottom so player sees the latest entries
+    diaryEl.scrollTop = diaryEl.scrollHeight;
+
+    // Wait for user to click Begin (provides gesture for audio)
+    await new Promise(resolve => {
+      beginBtn.addEventListener('click', resolve, { once: true });
+    });
+
+    // Clean up and start game
+    beginBtn.remove();
+    if (diaryClose) diaryClose.style.display = '';
+    diaryOverlay.classList.remove('open');
+
+    this.loading = false;
+    Ambience.createAmbience();
+    if (this._briefingResponse) {
+      Speech.speak('ai', Speech.cleanText(this._briefingResponse));
+    }
+
+    Game.gameReady = true;
   },
 
   // Show a "thinking..." indicator, returns a remove function
@@ -74,10 +139,12 @@ const Chat = {
     if (this.recentLog.length > 10) this.recentLog.shift();
     const div = document.createElement('div');
     div.className = `msg msg-${type}`;
+    // Strip action/markup tags from display text
+    const display = text.replace(/\[DROID:[^\]]*\]/g, '').replace(/\[ACTION:[^\]]*\]/g, '').replace(/\[TODO:[^\]]*\]/g, '').replace(/\[REMOVE_TODO:[^\]]*\]/g, '').replace(/\[PANEL:[^\]]*\][\s\S]*?\[\/PANEL\]/g, '').replace(/\s{2,}/g, ' ').trim();
     if (type === 'ai') {
-      div.textContent = `ARIA: ${text}`;
+      div.textContent = `ARIA: ${display}`;
     } else if (type === 'droid') {
-      div.textContent = `REX: ${text}`;
+      div.textContent = `REX: ${display}`;
     } else if (type === 'player') {
       div.textContent = `You: ${text}`;
     } else if (type === 'ambient') {
@@ -87,6 +154,7 @@ const Chat = {
     }
     this.container.appendChild(div);
     this.container.scrollTop = this.container.scrollHeight;
+    if (!this.loading) Speech.speak(type, display);
   },
 
   async sendMessage() {
@@ -144,30 +212,52 @@ const Chat = {
       const action = match[1];
       const args = match[2] || '';
       if (Ship.actions[action]) {
-        const params = {};
-        args.split(/\s+/).forEach(pair => {
-          const [k, v] = pair.split('=');
-          if (k && v) params[k] = v;
-        });
-        let result;
-        if (action === 'reroute_power') {
-          result = Ship.actions.reroute_power(params.from, params.to);
-        } else if (action === 'reduce_reactor_pressure') {
-          result = Ship.actions.reduce_reactor_pressure();
-        } else if (action === 'restart_system') {
-          result = Ship.actions.restart_system(params.system || args.trim());
-        } else if (action === 'isolate_system') {
-          result = Ship.actions.isolate_system(params.system || args.trim());
-        } else if (action === 'purge_system') {
-          result = Ship.actions.purge_system(params.system || args.trim());
-        } else if (action === 'vent_room') {
-          result = Ship.actions.vent_room(params.room || args.trim());
-        }
-        if (result) {
-          this.addMessage('system', result);
-          Agents.logAction(`ARIA action: ${action} ${args}`);
-        }
+        this.showActionConfirm(action, args);
       }
+    }
+  },
+
+  showActionConfirm(action, args) {
+    const div = document.createElement('div');
+    div.className = 'msg msg-system msg-action-confirm';
+    const label = `${action.replace(/_/g, ' ')}${args ? ' ' + args : ''}`;
+    div.innerHTML = `<span>ARIA proposes: <b>${label}</b></span> <button class="action-approve">Approve</button> <button class="action-deny">Deny</button>`;
+    this.container.appendChild(div);
+    this.container.scrollTop = this.container.scrollHeight;
+
+    div.querySelector('.action-approve').onclick = () => {
+      div.innerHTML = `[Approved: ${label}]`;
+      this.executeAction(action, args);
+    };
+    div.querySelector('.action-deny').onclick = () => {
+      div.innerHTML = `[Denied: ${label}]`;
+      Agents.logAction(`Denied ARIA action: ${action} ${args}`);
+    };
+  },
+
+  executeAction(action, args) {
+    const params = {};
+    args.split(/\s+/).forEach(pair => {
+      const [k, v] = pair.split('=');
+      if (k && v) params[k] = v;
+    });
+    let result;
+    if (action === 'reroute_power') {
+      result = Ship.actions.reroute_power(params.from, params.to);
+    } else if (action === 'reduce_reactor_pressure') {
+      result = Ship.actions.reduce_reactor_pressure();
+    } else if (action === 'restart_system') {
+      result = Ship.actions.restart_system(params.system || args.trim());
+    } else if (action === 'isolate_system') {
+      result = Ship.actions.isolate_system(params.system || args.trim());
+    } else if (action === 'purge_system') {
+      result = Ship.actions.purge_system(params.system || args.trim());
+    } else if (action === 'vent_room') {
+      result = Ship.actions.vent_room(params.room || args.trim());
+    }
+    if (result) {
+      this.addMessage('system', result);
+      Agents.logAction(`ARIA action: ${action} ${args}`);
     }
   },
 

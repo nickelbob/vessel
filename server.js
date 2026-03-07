@@ -1,11 +1,18 @@
 import 'dotenv/config';
 import Anthropic from '@anthropic-ai/sdk';
 import express from 'express';
-import { appendFileSync, writeFileSync } from 'fs';
+import { appendFileSync, writeFileSync, mkdirSync, existsSync } from 'fs';
 
 const app = express();
 app.use(express.json());
 app.use(express.static('.'));
+
+// ElevenLabs TTS config
+const ELEVENLABS_API_KEY = process.env.ELEVENLABS_API_KEY;
+const ELEVENLABS_VOICES = {
+  aria: process.env.ARIA_VOICE_ID || 'EXAVITQu4vr4xnSDxMaL',  // Sarah — calm, clear female
+  rex: process.env.REX_VOICE_ID || 'N2lVS1w4EtoT3dr4eOWO',     // Callum — hoarse male, fits robot filter
+};
 
 const client = new Anthropic();
 
@@ -254,18 +261,38 @@ const JSON_SCHEMAS = {
 };
 
 // --- Logging ---
-const LOG_FILE = 'game.log';
+const LOGS_DIR = 'logs';
+if (!existsSync(LOGS_DIR)) mkdirSync(LOGS_DIR);
 const ERROR_FILE = 'errors.log';
-writeFileSync(LOG_FILE, `=== VESSEL Session ${new Date().toISOString()} ===\n`);
 writeFileSync(ERROR_FILE, `=== VESSEL Errors ${new Date().toISOString()} ===\n`);
+
+let LOG_FILE;
+function startNewLog() {
+  const ts = new Date().toISOString().replace(/[:.]/g, '-');
+  LOG_FILE = `${LOGS_DIR}/game-${ts}.log`;
+  writeFileSync(LOG_FILE, `=== VESSEL Session ${new Date().toISOString()} ===\n`);
+  console.log(`New game log: ${LOG_FILE}`);
+}
+startNewLog();
 
 function log(agent, direction, content) {
   const ts = new Date().toISOString().slice(11, 23);
-  const line = `[${ts}] [${agent.toUpperCase()}] ${direction}: ${typeof content === 'string' ? content : JSON.stringify(content)}\n`;
+  const full = typeof content === 'string' ? content : JSON.stringify(content);
+  // Truncate INPUT to keep logs readable — full context is reconstructable from game state
+  const logged = direction === 'INPUT' ? full.slice(0, 200) + (full.length > 200 ? '...' : '') : full;
+  const line = `[${ts}] [${agent.toUpperCase()}] ${direction}: ${logged}\n`;
   appendFileSync(LOG_FILE, line);
-  const preview = typeof content === 'string' ? content.slice(0, 120) : JSON.stringify(content).slice(0, 120);
+  const preview = full.slice(0, 120);
   console.log(`[${agent}] ${direction}: ${preview}`);
 }
+
+// Cost tracking — per-session token totals
+const TOKEN_COSTS = {
+  // Per million tokens (USD)
+  'claude-haiku-4-5-20251001':  { input: 0.80, output: 4.00, cache_read: 0.08, cache_create: 1.00 },
+  'claude-sonnet-4-20250514': { input: 3.00, output: 15.00, cache_read: 0.30, cache_create: 3.75 },
+};
+let sessionCost = 0;
 
 // Conversation histories per agent
 const conversations = {
@@ -286,7 +313,7 @@ const MAX_HISTORY = {
 };
 
 app.post('/api/chat', async (req, res) => {
-  const { agent, systemPrompt, messages, maxTokens, jsonSchema } = req.body;
+  const { agent, systemPrompt, messages, maxTokens, jsonSchema, temperature } = req.body;
 
   log(agent, 'INPUT', messages[messages.length - 1]?.content || '(no content)');
 
@@ -318,6 +345,7 @@ app.post('/api/chat', async (req, res) => {
       system: systemMessages,
       messages: history,
     };
+    if (temperature !== undefined) apiParams.temperature = temperature;
 
     // Use structured outputs for JSON agents — guaranteed valid JSON
     const schema = jsonSchema ? JSON_SCHEMAS[jsonSchema] : null;
@@ -335,17 +363,25 @@ app.post('/api/chat', async (req, res) => {
     const text = response.content[0].text;
     history.push({ role: 'assistant', content: text });
 
-    // Log cache performance
+    // Log cache performance and calculate cost
     const usage = response.usage;
     const cacheInfo = usage.cache_creation_input_tokens
       ? `cache_create=${usage.cache_creation_input_tokens}`
       : usage.cache_read_input_tokens
         ? `cache_hit=${usage.cache_read_input_tokens}`
         : 'no_cache';
-    log(agent, 'USAGE', `model=${model} in=${usage.input_tokens} out=${usage.output_tokens} ${cacheInfo}`);
+    // Accumulate cost
+    const rates = TOKEN_COSTS[model] || TOKEN_COSTS['claude-haiku-4-5-20251001'];
+    const callCost =
+      (usage.input_tokens * rates.input / 1_000_000) +
+      (usage.output_tokens * rates.output / 1_000_000) +
+      ((usage.cache_read_input_tokens || 0) * rates.cache_read / 1_000_000) +
+      ((usage.cache_creation_input_tokens || 0) * rates.cache_create / 1_000_000);
+    sessionCost += callCost;
 
-    log(agent, 'OUTPUT', text);
-    res.json({ text });
+    const usageTag = `[${model} in=${usage.input_tokens} out=${usage.output_tokens} ${cacheInfo} $${callCost.toFixed(4)}]`;
+    log(agent, 'OUTPUT', `${usageTag} ${text}`);
+    res.json({ text, cost: sessionCost });
   } catch (err) {
     log(agent, 'ERROR', err.message);
     console.error('API error:', err.message);
@@ -363,6 +399,56 @@ app.post('/api/error', (req, res) => {
   res.json({ ok: true });
 });
 
+// ElevenLabs TTS endpoint
+app.post('/api/tts', async (req, res) => {
+  if (!ELEVENLABS_API_KEY) {
+    return res.status(501).json({ error: 'No ElevenLabs API key configured' });
+  }
+
+  const { character, text } = req.body;
+  if (!text || !character) {
+    return res.status(400).json({ error: 'Missing character or text' });
+  }
+
+  const voiceId = ELEVENLABS_VOICES[character === 'ai' ? 'aria' : 'rex'];
+  if (!voiceId) {
+    return res.status(400).json({ error: 'Unknown character' });
+  }
+
+  try {
+    const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`, {
+      method: 'POST',
+      headers: {
+        'xi-api-key': ELEVENLABS_API_KEY,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        text: text.slice(0, 500),
+        model_id: 'eleven_turbo_v2_5',
+        voice_settings: character === 'ai'
+          ? { stability: 0.7, similarity_boost: 0.8, style: 0.2 }
+          : { stability: 0.85, similarity_boost: 0.9, style: 0.1 },  // REX: high stability = more uniform/robotic
+      }),
+    });
+
+    if (!response.ok) {
+      const err = await response.text();
+      log('tts', 'ERROR', `${response.status}: ${err.slice(0, 200)}`);
+      return res.status(response.status).json({ error: 'TTS API error' });
+    }
+
+    res.set({
+      'Content-Type': 'audio/mpeg',
+      'Cache-Control': 'no-cache',
+    });
+    const buffer = Buffer.from(await response.arrayBuffer());
+    res.send(buffer);
+  } catch (err) {
+    log('tts', 'ERROR', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.post('/api/reset', (req, res) => {
   conversations.director = [];
   conversations.aria = [];
@@ -370,8 +456,14 @@ app.post('/api/reset', (req, res) => {
   conversations.rex = [];
   conversations.rex_ambient = [];
   conversations.ship_ambient = [];
-  log('server', 'RESET', 'All conversations cleared');
+  sessionCost = 0;
+  startNewLog();
+  log('server', 'RESET', 'All conversations cleared — new log started');
   res.json({ ok: true });
+});
+
+app.get('/api/cost', (req, res) => {
+  res.json({ cost: sessionCost });
 });
 
 const PORT = 3000;

@@ -50,6 +50,15 @@
     .msg-system { color: #f80; font-style: italic; }
     .msg-ambient { color: #556; font-style: italic; font-size: 12px; opacity: 0.7; padding: 2px 6px; }
     .msg-thinking { opacity: 0.5; font-style: italic; }
+    .msg-action-confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .action-approve, .action-deny {
+      background: none; border: 1px solid; padding: 2px 8px; cursor: pointer;
+      font-family: 'Courier New', monospace; font-size: 11px; border-radius: 2px;
+    }
+    .action-approve { color: #0f0; border-color: #0f0; }
+    .action-approve:hover { background: #0f0; color: #000; }
+    .action-deny { color: #f00; border-color: #f00; }
+    .action-deny:hover { background: #f00; color: #000; }
     .thinking-dots .dots { letter-spacing: 2px; }
     #chat-input-container { display: flex; gap: 5px; padding-top: 10px; }
     #chat-input {
@@ -174,9 +183,68 @@
       color: #b0a080; font-size: 14px; line-height: 1.7;
       white-space: pre-wrap;
     }
+    /* Loading modal */
+    #loading-overlay {
+      position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+      background: #0a0a0a; z-index: 200;
+      display: flex; flex-direction: column;
+      justify-content: center; align-items: center;
+      transition: opacity 0.6s;
+    }
+    #loading-overlay.fade-out { opacity: 0; pointer-events: none; }
+    #loading-overlay.hidden { display: none; }
+    #loading-title {
+      font-size: 28px; color: #0f0; letter-spacing: 6px;
+      text-transform: uppercase; margin-bottom: 30px;
+      text-shadow: 0 0 20px rgba(0, 255, 0, 0.3);
+    }
+    #loading-bar-container {
+      width: 320px; height: 6px; background: #1a1a1a;
+      border: 1px solid #333; border-radius: 3px; overflow: hidden;
+      position: relative;
+    }
+    #loading-bar-fill {
+      height: 100%; width: 0%; background: #0f0;
+      transition: width 0.4s ease-out;
+      box-shadow: 0 0 8px rgba(0, 255, 0, 0.4);
+    }
+    #loading-bar-scan {
+      position: absolute; top: 0; left: -30%; width: 30%; height: 100%;
+      background: linear-gradient(90deg, transparent, rgba(0, 255, 0, 0.3), transparent);
+      animation: scan 1.5s ease-in-out infinite;
+    }
+    @keyframes scan {
+      0% { left: -30%; }
+      100% { left: 100%; }
+    }
+    #loading-status {
+      margin-top: 14px; font-size: 12px; color: #555;
+      letter-spacing: 1px;
+    }
+    #loading-start {
+      display: none; margin-top: 24px; padding: 10px 30px;
+      background: none; border: 1px solid #0f0; color: #0f0;
+      font-family: 'Courier New', monospace; font-size: 14px;
+      letter-spacing: 2px; cursor: pointer; text-transform: uppercase;
+      animation: pulse-glow 1.5s ease-in-out infinite;
+    }
+    #loading-start:hover { background: #0f0; color: #000; }
+    @keyframes pulse-glow {
+      0%, 100% { box-shadow: 0 0 5px rgba(0, 255, 0, 0.2); }
+      50% { box-shadow: 0 0 20px rgba(0, 255, 0, 0.5); }
+    }
   </style>
 </head>
 <body>
+  <div id="loading-overlay">
+    <div id="loading-title">VESSEL</div>
+    <div id="loading-bar-container">
+      <div id="loading-bar-fill"></div>
+      <div id="loading-bar-scan"></div>
+    </div>
+    <div id="loading-status">Initializing systems...</div>
+    <button id="loading-start">Begin</button>
+  </div>
   <div id="game-container">
     <div style="position:relative;flex:1;min-height:0">
       <canvas id="game-canvas"></canvas>
@@ -198,7 +266,7 @@
     </div>
     <div id="inventory">Inventory: empty</div>
     <div id="interaction-prompt"></div>
-    <div style="font-size:11px;color:#444;padding:2px 0">WASD move | E interact | J diary | TAB chat | ESC pause</div>
+    <div style="font-size:11px;color:#444;padding:2px 0;display:flex;justify-content:space-between"><span>WASD move | E interact | J diary | TAB chat | M mute | ESC pause</span><span id="hud-cost" style="color:#6c6">$0.0000</span></div>
   </div>
   <div id="aria-panels"></div>
   <div id="diary-overlay">
@@ -218,6 +286,8 @@
       <button id="chat-send">SEND</button>
     </div>
   </div>
+  <script src="js/ambience.js"></script>
+  <script src="js/speech.js"></script>
   <script src="js/errors.js"></script>
   <script src="js/todos.js"></script>
   <script src="js/lore.js"></script>

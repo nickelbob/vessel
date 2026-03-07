@@ -13,10 +13,14 @@ const Game = {
   lastTime: 0,
   tickTimer: 0,
   paused: false,
+  gameReady: false, // true after ARIA's initial briefing
   diaryOpen: false,
   diaryNotification: false,
 
   init() {
+    // Start a fresh server log for this playthrough
+    fetch('/api/reset', { method: 'POST' }).catch(() => {});
+
     this.canvas = document.getElementById('game-canvas');
     this.ctx = this.canvas.getContext('2d');
     this.resizeCanvas();
@@ -47,6 +51,7 @@ const Game = {
           chatInput.blur();
         } else {
           this.paused = !this.paused;
+          if (this.paused) { Ambience.suspend(); } else { Ambience.resume(); }
           Chat.addMessage('system', this.paused ? 'PAUSED — press ESC to resume' : 'RESUMED');
         }
         e.preventDefault();
@@ -56,6 +61,15 @@ const Game = {
       // J to toggle diary
       if (key === 'j' && !inChat) {
         this.toggleDiary();
+        e.preventDefault();
+        return;
+      }
+
+      // M to toggle audio (speech + ambience)
+      if (key === 'm' && !inChat) {
+        const on = Speech.toggle();
+        Ambience.toggle();
+        Chat.addMessage('system', on ? 'Audio enabled' : 'Audio muted');
         e.preventDefault();
         return;
       }
@@ -77,7 +91,6 @@ const Game = {
       document.getElementById('chat-input').blur();
     });
 
-    Ship.initScenario();
     Todos.init();
     Panels.init();
     InspectModal.init();
@@ -152,19 +165,23 @@ const Game = {
       // Auto-dismiss completed tasks
       Todos.checkCompletion();
 
-      // Run Director agent periodically
-      Agents.runDirector();
+      if (this.gameReady) {
+        // Run Director agent periodically
+        Agents.runDirector();
 
-      // ARIA watches for threshold crossings
-      Agents.checkThresholds(this.tickTimer + dt);
+        // ARIA watches for threshold crossings
+        Agents.checkThresholds(this.tickTimer + dt);
+      }
     }
 
     // Ship ambient events (independent of tick timer)
-    Agents.shipAmbient.timer += dt;
-    const ambientInterval = this.getAmbientInterval();
-    if (Agents.shipAmbient.timer >= ambientInterval) {
-      Agents.shipAmbient.timer = 0;
-      Agents.runShipAmbient();
+    if (this.gameReady) {
+      Agents.shipAmbient.timer += dt;
+      const ambientInterval = this.getAmbientInterval();
+      if (Agents.shipAmbient.timer >= ambientInterval) {
+        Agents.shipAmbient.timer = 0;
+        Agents.runShipAmbient();
+      }
     }
 
     this.updateHUD();
@@ -205,6 +222,9 @@ const Game = {
     invEl.textContent = this.player.inventory.length > 0
       ? 'Inventory: ' + this.player.inventory.map(i => i.name).join(', ')
       : 'Inventory: empty';
+
+    // Cost
+    document.getElementById('hud-cost').textContent = '$' + Agents.sessionCost.toFixed(4);
   },
 
   updatePrompt() {
@@ -283,8 +303,20 @@ const Game = {
       this.renderDiary();
       const diary = document.getElementById('diary');
       diary.scrollTop = diary.scrollHeight;
+      // Pause while reading
+      if (!this.paused) {
+        this.paused = true;
+        this._diaryPaused = true;
+        Ambience.suspend();
+      }
     } else {
       overlay.classList.remove('open');
+      // Resume if we paused for diary
+      if (this._diaryPaused) {
+        this.paused = false;
+        this._diaryPaused = false;
+        Ambience.resume();
+      }
     }
   },
 
@@ -481,18 +513,58 @@ const Game = {
 
     // Game over overlay (full canvas, no scaling)
     if (Ship.state.gameOver) {
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
       ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-      ctx.fillStyle = '#f00';
+      const cx = this.canvas.width / 2;
+      let y = this.canvas.height / 2 - 80;
+
+      const won = Ship.state.gameWon;
+      ctx.fillStyle = won ? '#0f0' : '#f00';
       ctx.font = 'bold 28px Courier New';
       ctx.textAlign = 'center';
-      ctx.fillText('SHIP LOST', this.canvas.width / 2, this.canvas.height / 2 - 20);
-      ctx.fillStyle = '#f88';
+      ctx.fillText(won ? 'SHIP STABILIZED' : 'SHIP LOST', cx, y);
+      y += 30;
+
+      ctx.fillStyle = won ? '#8f8' : '#f88';
       ctx.font = '16px Courier New';
-      ctx.fillText(Ship.state.gameOverReason, this.canvas.width / 2, this.canvas.height / 2 + 15);
+      ctx.fillText(Ship.state.gameOverReason, cx, y);
+      y += 30;
+
+      // Scenario summary from Director arc
+      const arc = Agents.directorState.narrativeArc;
+      const maxW = this.canvas.width - 40;
+      const truncate = (s, len) => s.length > len ? s.slice(0, len - 1) + '...' : s;
+      if (arc) {
+        ctx.fillStyle = '#8cf';
+        ctx.font = 'bold 14px Courier New';
+        ctx.fillText(truncate(`"${arc.title}"`, 60), cx, y);
+        y += 20;
+        ctx.fillStyle = '#6aa';
+        ctx.font = '13px Courier New';
+        ctx.fillText(truncate(`${arc.theme} — ${arc.tone}`, 70), cx, y);
+        y += 18;
+        ctx.fillStyle = '#a86';
+        ctx.fillText(truncate(`Twist: ${arc.twist}`, 80), cx, y);
+        y += 18;
+        if (arc.aria_secret) {
+          ctx.fillStyle = '#a6a';
+          ctx.fillText(truncate(`ARIA's secret: ${arc.aria_secret}`, 80), cx, y);
+          y += 18;
+        }
+      }
+      y += 8;
+
       ctx.fillStyle = '#888';
       ctx.font = '13px Courier New';
-      ctx.fillText(`Survived: ${Math.floor(Ship.state.time)}s`, this.canvas.width / 2, this.canvas.height / 2 + 45);
+      const mins = Math.floor(Ship.state.time / 60);
+      const secs = Math.floor(Ship.state.time % 60);
+      ctx.fillText(`Survived: ${mins}m ${secs}s`, cx, y);
+      y += 20;
+
+      // Cost
+      const cost = Agents.sessionCost;
+      ctx.fillStyle = '#6c6';
+      ctx.fillText(`API cost: $${cost.toFixed(4)}`, cx, y);
     }
   }
 };

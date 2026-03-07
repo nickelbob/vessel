@@ -1,4 +1,5 @@
 const Agents = {
+  sessionCost: 0,
   // Track what the Director has planned (hidden from ARIA)
   directorState: {
     tension: 'low',
@@ -6,7 +7,7 @@ const Agents = {
     narrativeArc: null, // the full planned arc for this game session
     arcInitialized: false,
     lastRunTime: -10,
-    runInterval: 40,
+    runInterval: 60,
     actionLog: [],
   },
 
@@ -14,21 +15,24 @@ const Agents = {
 
   // === API CALLS ===
 
-  async callAgent(agent, systemPrompt, userContent, maxTokens, jsonSchema) {
+  async callAgent(agent, systemPrompt, userContent, maxTokens, jsonSchema, temperature) {
     try {
+      const body = {
+        agent,
+        systemPrompt,
+        messages: [{ role: 'user', content: userContent }],
+        maxTokens: maxTokens || 300,
+        jsonSchema: jsonSchema || null,
+      };
+      if (temperature !== undefined) body.temperature = temperature;
       const resp = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          agent,
-          systemPrompt,
-          messages: [{ role: 'user', content: userContent }],
-          maxTokens: maxTokens || 300,
-          jsonSchema: jsonSchema || null,
-        }),
+        body: JSON.stringify(body),
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
+      if (data.cost != null) this.sessionCost = data.cost;
       return data.text;
     } catch (e) {
       console.error(`${agent} agent error:`, e);
@@ -48,7 +52,7 @@ const Agents = {
     context += `CARGO: ${Ship.records.mission.cargo_manifest.join('; ')}\n`;
     context += `LAST COMMS: ${Ship.records.comms_log.slice(-2).map(l => `[${l.date}] ${l.from}: ${l.message}`).join(' | ')}\n`;
     context += `\nAVAILABLE ITEMS: ${Ship.items.map(i => i.name + ' in ' + i.room).join(', ')}\n\nPlan the narrative arc for this game session. You can use the ship's backstory, the mysterious signal, and the mission details to enrich the narrative.`;
-    const response = await this.callAgent('director', Prompts.arcPlanner, context, 2048, 'director_arc');
+    const response = await this.callAgent('director', Prompts.arcPlanner, context, 2048, 'director_arc', 1.0);
     if (!response) {
       console.error('Failed to initialize Director arc');
       return;
@@ -92,13 +96,30 @@ const Agents = {
     try {
       const plan = JSON.parse(response);
 
-      this.directorState.tension = plan.tension || this.directorState.tension;
+      // Tension can increase freely, but can only decrease one step at a time
+      const tensionLevels = ['low', 'rising', 'high', 'critical'];
+      const currentIdx = tensionLevels.indexOf(this.directorState.tension);
+      const planIdx = tensionLevels.indexOf(plan.tension);
+      if (planIdx >= 0) {
+        // Allow increase freely, decrease max one step
+        if (planIdx >= currentIdx) {
+          this.directorState.tension = plan.tension;
+        } else if (currentIdx - planIdx >= 1) {
+          this.directorState.tension = tensionLevels[Math.max(0, currentIdx - 1)];
+        }
+      }
       this.directorState.narrative = plan.narrative_note || '';
 
       // Process events
       if (plan.events) {
         for (const event of plan.events) {
           if (event.type === 'quiet') continue;
+          if (event.type === 'arc_complete') {
+            Ship.state.gameOver = true;
+            Ship.state.gameWon = true;
+            Ship.state.gameOverReason = event.description || 'Mission complete. All systems stabilized.';
+            continue;
+          }
           const delay = (event.delay_seconds || 0) * 1000;
           setTimeout(() => this.processDirectorEvent(event), delay);
         }
@@ -179,6 +200,8 @@ const Agents = {
     }
   },
 
+  VALID_STATUSES: ['operational', 'warning', 'degraded', 'compromised', 'offline', 'failed', 'sealed'],
+
   applyChange(change) {
     let target;
     if (change.target_type === 'system') {
@@ -193,6 +216,12 @@ const Agents = {
 
     const prop = change.property;
     let val = change.value;
+
+    // Validate status values — map invalid ones to closest valid status
+    if (prop === 'status' && typeof val === 'string' && !this.VALID_STATUSES.includes(val)) {
+      console.warn(`[Systems] Invalid status "${val}" — mapping to "compromised"`);
+      val = 'compromised';
+    }
 
     // Convert string values
     if (val === 'true') val = true;
@@ -295,7 +324,7 @@ const Agents = {
     }
     context += `\nCaptain orders: "${playerMessage}"`;
 
-    const response = await this.callAgent('rex', Prompts.rex, context, 150);
+    const response = await this.callAgent('rex', Prompts.rex, context, 60);
     return response;
   },
 
@@ -310,27 +339,44 @@ const Agents = {
       if (action === 'move_to') {
         const room = Ship.getRoomById(target);
         if (room) {
+          // Skip if already in the target room
+          if (Droid.currentRoom === target) {
+            Agents.logAction(`REX already in ${room.name}`);
+            Droid.observeRoom(target);
+            continue;
+          }
+          // Don't auto-detect if REX already has a pending task (player gave explicit orders)
+          if (Droid.pendingTask) {
+            Droid.assignTask('move', null, target);
+            Agents.logAction(`REX moving to ${room.name}`);
+          } else {
           // Auto-queue: if there's a needed item in that room, pick it up (which auto-chains to repair)
           // If there's a broken system there, repair it
           const itemInRoom = Ship.items.find(i => i.room === target && !i.collected);
           const brokenSysInRoom = Ship.systems.find(s => s.room === target && s.status !== 'operational' && s.status !== 'sealed');
-          if (itemInRoom) {
-            // Queue pickup (which auto-chains to repair)
+          if (itemInRoom && brokenSysInRoom) {
+            // Only auto-chain pickup→repair if there's actually a broken system the item can fix
             const itemToSystem = { coolant_canister: 'coolant', sealant: 'hull_patch', fuse: 'navigation' };
             const autoRepair = itemToSystem[itemInRoom.id];
             if (autoRepair) {
               const sys = Ship.getSystemById(autoRepair);
-              if (sys) Droid.pendingTask = { type: 'repair', target: autoRepair, room: sys.room };
+              if (sys && sys.status !== 'operational') {
+                Droid.pendingTask = { type: 'repair', target: autoRepair, room: sys.room };
+              }
             }
             Droid.assignTask('pickup', itemInRoom.id, target);
             Agents.logAction(`REX heading to ${room.name} to pick up ${itemInRoom.name}`);
           } else if (brokenSysInRoom) {
             Droid.assignTask('repair', brokenSysInRoom.id, target);
             Agents.logAction(`REX heading to ${room.name} to repair ${brokenSysInRoom.name}`);
+          } else if (itemInRoom) {
+            Droid.assignTask('pickup', itemInRoom.id, target);
+            Agents.logAction(`REX heading to ${room.name} to pick up ${itemInRoom.name}`);
           } else {
-            Droid.assignTask('move', null, target);
-            Agents.logAction(`REX moving to ${room.name}`);
+            // Nothing useful in target room — stay put
+            Agents.logAction(`REX skipping move to ${room.name} (nothing to do there)`);
           }
+          } // end else (no pending task)
         }
       } else if (action === 'repair') {
         const sys = Ship.getSystemById(target);
@@ -341,7 +387,7 @@ const Agents = {
       } else if (action === 'pickup') {
         const item = Ship.items.find(i => i.id === target && !i.collected);
         if (item) {
-          // Auto-queue the matching repair after pickup
+          // Auto-queue the matching repair after pickup — only if the system actually needs it
           const itemToSystem = {
             coolant_canister: 'coolant',
             sealant: 'hull_patch',
@@ -350,7 +396,7 @@ const Agents = {
           const autoRepair = itemToSystem[target];
           if (autoRepair) {
             const sys = Ship.getSystemById(autoRepair);
-            if (sys) {
+            if (sys && sys.status !== 'operational') {
               Droid.pendingTask = { type: 'repair', target: autoRepair, room: sys.room };
             }
           }
@@ -433,10 +479,17 @@ const Agents = {
     }
 
     context += `\nYOUR INVENTORY: ${Droid.inventory.length > 0 ? Droid.inventory.map(i => i.name + ' (' + i.id + ')').join(', ') : 'empty'}\n`;
-    context += `Jury-rigging: ${task.juryRig ? 'YES (no proper part)' : 'NO (have the right part)'}\n`;
+    const neededItem = Droid.systemToItem[task.target];
+    if (task.juryRig) {
+      context += `Jury-rigging: YES (need ${neededItem} but don't have it)\n`;
+    } else if (neededItem) {
+      context += `Jury-rigging: NO (have the right part: ${neededItem})\n`;
+    } else {
+      context += `Jury-rigging: NO (no specific part needed — software/mechanical fix)\n`;
+    }
     context += `\nPerform the repair. Describe what you do and output the result.`;
 
-    const response = await this.callAgent('rex', Prompts.rexRepair, context, 300, 'rex_repair');
+    const response = await this.callAgent('rex', Prompts.rexRepair, context, 150, 'rex_repair');
     if (!response) return null;
 
     try {
@@ -456,9 +509,14 @@ const Agents = {
         }
       }
 
-      // Consume item
+      // Consume item — only if REX actually has it
       if (result.consume_item) {
-        Droid.inventory = Droid.inventory.filter(i => i.id !== result.consume_item);
+        const hasIt = Droid.inventory.find(i => i.id === result.consume_item);
+        if (hasIt) {
+          Droid.inventory = Droid.inventory.filter(i => i.id !== result.consume_item);
+        } else {
+          console.warn(`[REX] Tried to consume ${result.consume_item} but doesn't have it — ignoring`);
+        }
       }
 
       // Remove conditions
@@ -478,7 +536,7 @@ const Agents = {
   stateWatcher: {
     lastValues: {},
     cooldown: 0,
-    minInterval: 15, // seconds between proactive ARIA messages
+    minInterval: 30, // seconds between proactive ARIA messages
     thresholds: [
       { key: 'coolant_60', get: () => Ship.state.coolantLevel, below: 60, msg: 'Coolant below 60%' },
       { key: 'coolant_40', get: () => Ship.state.coolantLevel, below: 40, msg: 'Coolant below 40%' },
@@ -517,6 +575,15 @@ const Agents = {
         this.stateWatcher.fired[t.key] = false;
       }
     }
+  },
+
+  // Called after a significant repair — ARIA reacts with a short delay
+  notifyAriaOfRepair(systemName, detail) {
+    setTimeout(() => {
+      if (!Chat.isProcessing) {
+        this.callAriaProactive(`${systemName} repaired: ${detail}`);
+      }
+    }, 2000 + Math.random() * 2000);
   },
 
   async callAriaProactive(alertContext) {
@@ -559,10 +626,15 @@ const Agents = {
     context += `Ship tension: ${this.directorState.tension}\n`;
     context += `Your mood: ${Droid.mood}\n`;
     if (Droid.observations.length > 0) {
-      context += `Recent observation: ${Droid.observations[Droid.observations.length - 1]}\n`;
+      const latestObs = Droid.observations[Droid.observations.length - 1];
+      // Don't feed the same observation repeatedly — skip if unchanged
+      if (latestObs !== this._lastRexAmbientObs) {
+        context += `Recent observation: ${latestObs}\n`;
+        this._lastRexAmbientObs = latestObs;
+      }
     }
 
-    const response = await this.callAgent('rex_ambient', Prompts.rexAmbient, context, 80);
+    const response = await this.callAgent('rex_ambient', Prompts.rexAmbient, context, 50);
     if (response && !response.includes('[SILENT]')) {
       Chat.addMessage('droid', response);
       // Trigger ARIA reaction if REX says something about the secret or contradicts sensors
@@ -574,7 +646,7 @@ const Agents = {
 
   shipAmbient: {
     timer: 0,
-    baseInterval: 45, // seconds
+    baseInterval: 60, // seconds
   },
 
   async runShipAmbient() {

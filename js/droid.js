@@ -27,13 +27,14 @@ const Droid = {
   // Personality state
   lastSpoke: 0,
   lastThink: 0,
-  thinkInterval: 15, // seconds between proactive checks when idle
+  thinkInterval: 30, // seconds between proactive checks when idle
+  startupDelay: 90, // don't auto-repair until player has explored
   recentRepairs: {}, // systemId → { time, status } of last repair (loop prevention)
   mood: 'nervous', // nervous, working, pleased, panicking
 
   // Ambient chatter
   ambientTimer: 0,
-  ambientInterval: 25, // seconds between ambient comments
+  ambientInterval: 60, // seconds between ambient comments — starts slow
   ambientRunning: false,
 
   // Physical observations — things REX has seen with his own eyes
@@ -195,19 +196,22 @@ const Droid = {
       }
     }
 
-    // Track what we just repaired
+    // Track what we just repaired + notify ARIA of significant repairs
     if (this.task.type === 'repair' && this.task.target) {
       const sys = Ship.getSystemById(this.task.target);
       this.recentRepairs[this.task.target] = {
         time: Ship.state.time,
         status: sys ? sys.status : null,
       };
+      if (sys && sys.status === 'operational') {
+        Agents.notifyAriaOfRepair(sys.name, resultText || 'system restored');
+      }
     }
     this.task = null;
     this.working = false;
     this.completing = false;
     this.taskProgress = 0;
-    this.mood = 'pleased';
+    this.updateMood();
 
     // Auto-continue with pending task
     if (this.pendingTask) {
@@ -232,6 +236,8 @@ const Droid = {
   // REX proactively finds broken things to fix
   thinkAboutNextTask() {
     if (!this.idle || this.task || this.moving || this.working) return;
+    // Don't auto-repair during startup — let the player orient first
+    if (Ship.state.time < this.startupDelay) return;
 
     // Find systems that need attention (skip ones the player is near or recently repaired)
     const playerNearSys = Ship.getNearbySystem(Game.player.x, Game.player.y);
@@ -252,7 +258,7 @@ const Droid = {
     for (const sys of broken) {
       const neededItem = this.systemToItem[sys.id];
       if (neededItem && this.inventory.find(i => i.id === neededItem)) {
-        Chat.addMessage('droid', `Sir, I still have the right part for the ${sys.name}. Heading over to fix it now, if you don't mind.`);
+        Chat.addMessage('droid', `Got the part. Fixing ${sys.name}.`);
         this.assignTask('repair', sys.id, sys.room);
         Agents.logAction(`REX proactively repairing ${sys.name} (has item)`);
         return;
@@ -265,7 +271,7 @@ const Droid = {
       if (neededItem) {
         const item = Ship.items.find(i => i.id === neededItem && !i.collected);
         if (item) {
-          Chat.addMessage('droid', `I've noticed the ${sys.name} needs attention, sir. I'll grab the ${item.name} and get on it.`);
+          Chat.addMessage('droid', `${sys.name} needs work. Grabbing ${item.name}.`);
           this.pendingTask = { type: 'repair', target: sys.id, room: sys.room };
           this.assignTask('pickup', item.id, item.room);
           Agents.logAction(`REX proactively going to fix ${sys.name}`);
@@ -279,9 +285,9 @@ const Droid = {
       const neededItem = this.systemToItem[sys.id];
       if (neededItem) {
         // No item available — jury-rig it
-        Chat.addMessage('droid', `No proper parts for the ${sys.name}, sir, but I'll jury-rig something. It'll take a bit longer.`);
+        Chat.addMessage('droid', `No parts for ${sys.name}. Jury-rigging.`);
       } else {
-        Chat.addMessage('droid', `The ${sys.name} looks like it could use some work, sir. I'll see what I can do.`);
+        Chat.addMessage('droid', `${sys.name} looks off. On it.`);
       }
       this.assignTask('repair', sys.id, sys.room);
       Agents.logAction(`REX proactively repairing ${sys.name}`);
@@ -309,6 +315,7 @@ const Droid = {
 
   update(dt) {
     if (Ship.state.gameOver) return;
+    this.updateMood();
 
     // Movement along waypoints
     if (this.moving && this.waypoints.length > 0) {
@@ -345,8 +352,8 @@ const Droid = {
       }
     }
 
-    // Periodic proactive check when idle
-    if (this.idle && !this.task && !this.moving) {
+    // Periodic proactive check when idle (wait for game to be ready)
+    if (Game.gameReady && this.idle && !this.task && !this.moving) {
       this.lastThink += dt;
       if (this.lastThink >= this.thinkInterval) {
         this.lastThink = 0;
@@ -356,14 +363,16 @@ const Droid = {
       this.lastThink = 0;
     }
 
-    // Ambient chatter when idle
-    this.ambientTimer += dt;
-    if (this.ambientTimer >= this.ambientInterval && !this.ambientRunning) {
-      this.ambientTimer = 0;
-      this.ambientInterval = 20 + Math.random() * 20; // 20-40s, varies
-      if (this.idle || this.working) {
-        this.ambientRunning = true;
-        Agents.callRexAmbient().finally(() => { this.ambientRunning = false; });
+    // Ambient chatter when idle (wait for game to be ready)
+    if (Game.gameReady) {
+      this.ambientTimer += dt;
+      if (this.ambientTimer >= this.ambientInterval && !this.ambientRunning) {
+        this.ambientTimer = 0;
+        this.ambientInterval = 20 + Math.random() * 20; // 20-40s, varies
+        if (this.idle || this.working) {
+          this.ambientRunning = true;
+          Agents.callRexAmbient().finally(() => { this.ambientRunning = false; });
+        }
       }
     }
 
@@ -419,12 +428,28 @@ const Droid = {
       notes.push(`Found ${item.name} on the floor`);
     }
 
+    // Prune observations older than 120s
+    this.observations = this.observations.filter(o => {
+      const match = o.match(/\[T\+(\d+)s\]/);
+      return match ? (now - parseInt(match[1])) < 120 : true;
+    });
+
     if (notes.length > 0) {
       const obs = `[T+${Math.floor(now)}s] ${room.name}: ${notes.join('; ')}`;
       this.observations.push(obs);
       // Keep observations manageable
       if (this.observations.length > 15) this.observations.shift();
     }
+  },
+
+  // Derive mood from ship state and activity
+  updateMood() {
+    const tension = Agents.directorState?.tension || 'low';
+    if (this.working) { this.mood = 'working'; return; }
+    if (tension === 'critical') { this.mood = 'panicking'; return; }
+    if (tension === 'high') { this.mood = 'nervous'; return; }
+    const allOk = Ship.systems.every(s => s.status === 'operational' || s.status === 'sealed');
+    this.mood = allOk ? 'pleased' : (tension === 'rising' ? 'nervous' : 'nervous');
   },
 
   // Get status for agent context

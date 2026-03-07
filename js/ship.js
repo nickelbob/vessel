@@ -133,7 +133,23 @@ const Ship = {
   // --- Condition & Sensor Override helpers ---
 
   addCondition(condition) {
+    condition._createdAt = this.state.time;
+    // Remove existing condition with same ID
     this.conditions = this.conditions.filter(c => c.id !== condition.id);
+
+    // Deduplicate: if another condition for the same system has overlapping modifier targets+ops, replace it
+    if (condition.system && condition.modifiers) {
+      const newTargets = new Set(condition.modifiers.map(m => `${m.target}:${m.op}`));
+      this.conditions = this.conditions.filter(c => {
+        if (c.system !== condition.system || !c.modifiers) return true;
+        const overlap = c.modifiers.some(m => newTargets.has(`${m.target}:${m.op}`));
+        if (overlap) {
+          console.warn(`[Ship] Replacing condition "${c.id}" — superseded by "${condition.id}" (same system+target)`);
+        }
+        return !overlap;
+      });
+    }
+
     if (condition.duration != null) {
       condition.expires = this.state.time + condition.duration;
     }
@@ -169,8 +185,40 @@ const Ship = {
     return actual;
   },
 
+  // Common LLM-generated target aliases → canonical format
+  TARGET_ALIASES: {
+    'reactor.temperature': 'state.reactorTemp',
+    'reactor.temp': 'state.reactorTemp',
+    'reactor.power': 'system.reactor.powerOutput',
+    'reactor.output': 'system.reactor.powerOutput',
+    'coolant.level': 'state.coolantLevel',
+    'coolant.leak': 'system.coolant.leaking',
+    'coolant.leak_rate': 'system.coolant.leakRate',
+    'navigation.health': 'system.navigation.health',
+    'navigation.drift_speed': 'state.driftSpeed',
+    'navigation.drift': 'state.driftDistance',
+    'hull.integrity': 'room.cargo.hull',
+    'o2.level': 'state.globalOxygen',
+  },
+
   resolveTarget(target) {
-    const parts = target.split('.');
+    let normalized = target;
+
+    // Apply alias mapping
+    if (this.TARGET_ALIASES[normalized]) {
+      normalized = this.TARGET_ALIASES[normalized];
+    }
+
+    // Handle underscore variants for state fields: state.reactor_temp → state.reactorTemp
+    if (normalized.startsWith('state.')) {
+      const prop = normalized.slice(6);
+      const camel = prop.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+      if (camel in this.state) {
+        normalized = 'state.' + camel;
+      }
+    }
+
+    const parts = normalized.split('.');
     if (parts[0] === 'state' && parts[1] in this.state) {
       return { obj: this.state, prop: parts[1] };
     }
@@ -182,6 +230,7 @@ const Ship = {
       const room = this.getRoomById(parts[1]);
       if (room) return { obj: room, prop: parts[2] };
     }
+    console.warn(`[Ship] resolveTarget failed: "${target}"${target !== normalized ? ` (normalized: "${normalized}")` : ''}`);
     return null;
   },
 
@@ -198,6 +247,8 @@ const Ship = {
           obj[prop] = mod.value;
         } else if (mod.op === 'multiply_per_second') {
           obj[prop] = (obj[prop] || 1) * Math.pow(mod.value, dt);
+          // Floor: don't let multiply decay destroy values below 5%
+          if (mod.value < 1 && obj[prop] < 5) obj[prop] = 5;
         }
       }
     }
@@ -234,7 +285,7 @@ const Ship = {
         s += ` | Level=${sv('state.coolantLevel', this.state.coolantLevel).toFixed(0)}%`;
         if (sys.leaking) s += ` | LEAKING (${sys.leakRate.toFixed(1)}/s)`;
       }
-      if (sys.id === 'navigation') s += ` | Health=${sys.health}%`;
+      if (sys.id === 'navigation') s += ` | Health=${(typeof sys.health === 'number' ? sys.health.toFixed(0) : sys.health)}%`;
       s += '\n';
     }
 
@@ -258,6 +309,11 @@ const Ship = {
     // Apply active conditions first — they modify state before physics
     this.applyConditions(dt);
     this.clearExpired();
+
+    // Clamp system health to valid range
+    for (const sys of this.systems) {
+      sys.health = Math.max(0, Math.min(100, sys.health));
+    }
 
     const reactor = this.getSystemById('reactor');
     const coolant = this.getSystemById('coolant');
@@ -349,6 +405,40 @@ const Ship = {
       this.state.gameOver = true;
       this.state.gameOverReason = 'Reactor failed and life support offline.';
     }
+
+    // --- Auto-expire stale conditions ---
+    // If all systems are operational and a condition has been around for 120s+, remove it
+    if (this.conditions.length > 0) {
+      const allOk = this.systems.every(s => s.status === 'operational' || s.status === 'sealed');
+      if (allOk) {
+        this.conditions = this.conditions.filter(c => {
+          const age = this.state.time - (c._createdAt || 0);
+          if (age > 120) {
+            console.log(`[Ship] Auto-expired stale condition: ${c.id}`);
+            return false;
+          }
+          return true;
+        });
+      }
+    }
+
+    // --- Win condition: all systems stable ---
+    if (!this.state.gameOver && this.state.time > 180) {
+      const allOk = this.systems.every(s => s.status === 'operational' || s.status === 'sealed');
+      const noDamage = this.conditions.filter(c => c.modifiers && c.modifiers.some(m => m.op === 'add_per_second' && m.value > 0 || m.op === 'multiply_per_second' && m.value < 1)).length === 0;
+      const stable = this.state.driftSpeed < 0.5 && this.state.globalOxygen > 60 && this.state.reactorTemp < 120;
+      if (allOk && noDamage && stable) {
+        if (!this._winTimer) this._winTimer = 0;
+        this._winTimer += dt;
+        if (this._winTimer > 30) {
+          this.state.gameOver = true;
+          this.state.gameWon = true;
+          this.state.gameOverReason = 'All systems stabilized. Ship is safe.';
+        }
+      } else {
+        this._winTimer = 0;
+      }
+    }
   },
 
   initScenario(setup) {
@@ -373,34 +463,75 @@ const Ship = {
     this.state.driftDistance = 1000;
 
     if (!setup) {
-      // Fallback: hardcoded start
-      const coolant = this.getSystemById('coolant');
-      coolant.leaking = true;
-      coolant.leakRate = 0.5;
-      this.state.coolantLevel = 90;
-      const nav = this.getSystemById('navigation');
-      nav.status = 'degraded';
-      nav.health = 70;
-      this.state.driftSpeed = 0;
-      this.state.reactorTemp = 85;
+      // Fallback: pick a random starting scenario
+      const scenarios = [
+        () => {
+          const coolant = this.getSystemById('coolant');
+          coolant.status = 'degraded'; coolant.leaking = true; coolant.leakRate = 0.2;
+          this.state.coolantLevel = 92; this.state.reactorTemp = 88;
+        },
+        () => {
+          const reactor = this.getSystemById('reactor');
+          reactor.status = 'degraded'; reactor.health = 80; reactor.powerOutput = 85;
+          this.state.reactorTemp = 95;
+        },
+        () => {
+          const o2 = this.getSystemById('o2gen');
+          o2.status = 'degraded'; o2.health = 75; o2.outputRate = 4;
+          this.getRoomById('life_support').oxygen = 93;
+        },
+        () => {
+          const hull = this.getSystemById('hull_patch');
+          hull.status = 'degraded'; hull.health = 80;
+          this.getRoomById('cargo').hull = 82;
+        },
+      ];
+      // Pick 1-2 random scenarios
+      const shuffled = scenarios.sort(() => Math.random() - 0.5);
+      shuffled[0]();
+      if (Math.random() > 0.4) shuffled[1]();
       return;
     }
 
     // Apply Director-generated setup
-    // Initial damage
+    // Initial damage — each system type has meaningful degradation
     if (setup.initial_damage) {
       for (const dmg of setup.initial_damage) {
         const sys = this.getSystemById(dmg.system);
-        if (sys) {
-          sys.status = dmg.status || 'degraded';
-          if (dmg.system === 'coolant' && (dmg.status === 'degraded' || dmg.status === 'warning')) {
+        if (!sys) continue;
+        const warn = dmg.status === 'warning';
+        sys.status = dmg.status || 'degraded';
+        sys.health = warn ? 50 : 70;
+
+        // System-specific effects
+        switch (dmg.system) {
+          case 'coolant':
             sys.leaking = true;
-            sys.leakRate = dmg.status === 'warning' ? 0.8 : 0.5;
-            this.state.coolantLevel = 85;
-          }
-          if (dmg.system === 'navigation') {
-            sys.health = dmg.status === 'warning' ? 50 : 70;
-          }
+            sys.leakRate = warn ? 0.8 : 0.5;
+            this.state.coolantLevel = warn ? 70 : 85;
+            break;
+          case 'navigation':
+            this.state.driftSpeed = warn ? 1.5 : 0.8;
+            break;
+          case 'reactor':
+            sys.powerOutput = warn ? 60 : 80;
+            this.state.reactorTemp = warn ? 120 : 100;
+            break;
+          case 'o2gen':
+            sys.outputRate = warn ? 2 : 3;
+            break;
+          case 'scrubbers':
+            sys.efficiency = warn ? 40 : 60;
+            break;
+          case 'hull_patch':
+            this.getRoomById('cargo').hull = warn ? 60 : 75;
+            break;
+          case 'comms':
+            // comms degraded is narrative, no sim effect needed
+            break;
+          case 'medbay_station':
+            // medbay degraded means no healing
+            break;
         }
       }
     }
@@ -443,8 +574,13 @@ const Ship = {
       }
       if (setup.lore_hooks.diary_seed) {
         this.records.captains_diary.push({
-          date: '2193-02-13',
+          date: '2193-02-14',
           entry: setup.lore_hooks.diary_seed,
+        });
+        // Wake-up entry always comes last
+        this.records.captains_diary.push({
+          date: '2193-03-05',
+          entry: `Woke up. Emergency revival. Alarms. Ice still in my eyelashes. Something's wrong with the ship. ARIA's talking but I can't focus yet. Head feels like concrete. Need to move.\n\nMore later. If there is a later.`,
         });
       }
     }
