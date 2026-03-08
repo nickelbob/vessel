@@ -95,6 +95,16 @@ const Droid = {
 
   // Build waypoint list from current position to target room
   buildWaypoints(targetRoom) {
+    // Reject moves to sealed rooms
+    const targetRoomObj = Ship.getRoomById(targetRoom);
+    if (targetRoomObj && targetRoomObj.sealed) {
+      console.warn(`[REX] Target room ${targetRoom} is sealed — cannot enter`);
+      Chat.addMessage('droid', `${targetRoomObj.name} is sealed, sir. Can't get in.`);
+      this.task = null;
+      this.idle = true;
+      return [];
+    }
+
     const fromRoom = this.currentRoom || this.getNearestRoom();
     const roomPath = this.findPath(fromRoom, targetRoom);
     if (!roomPath || roomPath.length < 2) return [];
@@ -300,6 +310,23 @@ const Droid = {
   update(dt) {
     if (Ship.state.gameOver) return;
     this.updateMood();
+
+    // Emergency: if stuck in sealed room with low O2, force escape
+    if (!this.moving) {
+      const currentRoomObj = Ship.getRoomById(this.currentRoom);
+      if (currentRoomObj && currentRoomObj.sealed && currentRoomObj.oxygen < 30) {
+        console.warn(`[REX] Trapped in sealed ${currentRoomObj.name} with ${currentRoomObj.oxygen.toFixed(0)}% O2 — forcing unseal`);
+        currentRoomObj.sealed = false;
+        Chat.addMessage('droid', `*forces ${currentRoomObj.name} door open* Can't breathe in here, sir!`);
+        const safeRoom = Ship.rooms.find(r => !r.sealed && r.oxygen > 50 && r.id !== this.currentRoom);
+        if (safeRoom) {
+          this.task = null;
+          this.working = false;
+          this.pendingTask = null;
+          this.assignTask('move', null, safeRoom.id);
+        }
+      }
+    }
 
     // Movement along waypoints
     if (this.moving && this.waypoints.length > 0) {

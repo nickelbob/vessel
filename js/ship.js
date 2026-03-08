@@ -144,17 +144,35 @@ const Ship = {
     // Remove existing condition with same ID
     this.conditions = this.conditions.filter(c => c.id !== condition.id);
 
-    // Deduplicate: if another condition for the same system has overlapping modifier targets+ops, replace it
-    if (condition.system && condition.modifiers) {
+    // Deduplicate: replace ANY condition with overlapping modifier targets+ops (regardless of system field)
+    if (condition.modifiers) {
       const newTargets = new Set(condition.modifiers.map(m => `${m.target}:${m.op}`));
       this.conditions = this.conditions.filter(c => {
-        if (c.system !== condition.system || !c.modifiers) return true;
+        if (!c.modifiers) return true;
         const overlap = c.modifiers.some(m => newTargets.has(`${m.target}:${m.op}`));
         if (overlap) {
-          console.warn(`[Ship] Replacing condition "${c.id}" — superseded by "${condition.id}" (same system+target)`);
+          console.warn(`[Ship] Replacing condition "${c.id}" — superseded by "${condition.id}" (overlapping target+op)`);
         }
         return !overlap;
       });
+    }
+
+    // Hard cap: max 3 damaging conditions at once — evict oldest if at limit
+    const isDamaging = condition.modifiers?.some(m =>
+      (m.op === 'add_per_second' && m.value > 0) || (m.op === 'add_per_second' && m.value < 0) ||
+      (m.op === 'multiply_per_second' && m.value < 1)
+    );
+    if (isDamaging) {
+      const currentDamaging = this.conditions.filter(c =>
+        c.modifiers?.some(m =>
+          (m.op === 'add_per_second' && m.value !== 0) || (m.op === 'multiply_per_second' && m.value < 1)
+        )
+      );
+      if (currentDamaging.length >= 3) {
+        const oldest = currentDamaging[0];
+        this.conditions = this.conditions.filter(c => c.id !== oldest.id);
+        console.warn(`[Ship] Evicted oldest damaging condition "${oldest.id}" to enforce limit (3 max)`);
+      }
     }
 
     if (condition.duration != null) {
@@ -387,10 +405,20 @@ const Ship = {
       reactor.status = 'failed';
     }
 
+    // Clamp critical state values after conditions apply
+    this.state.coolantLevel = Math.max(0, Math.min(100, this.state.coolantLevel));
+    for (const room of this.rooms) {
+      room.oxygen = Math.max(0, Math.min(100, room.oxygen));
+    }
+
     // --- Reactor power output ---
     if (this.state.reactorTemp >= 200) {
       reactor.status = 'failed';
       reactor.powerOutput = 0;
+      // Stop the spiral — remove all reactor heat conditions once failed
+      this.removeConditionsForSystem('reactor');
+      // Cap temperature — once past meltdown, stop climbing
+      this.state.reactorTemp = Math.min(300, this.state.reactorTemp);
     } else if (this.state.reactorTemp > 180) {
       reactor.status = 'critical';
       reactor.powerOutput = Math.max(0, reactor.powerOutput - 15 * dt);
@@ -457,6 +485,10 @@ const Ship = {
     if (this.state.globalOxygen <= 0) {
       this.state.gameOver = true;
       this.state.gameOverReason = 'Oxygen depleted.';
+    }
+    if (this.state.reactorTemp >= 300) {
+      this.state.gameOver = true;
+      this.state.gameOverReason = 'Reactor meltdown. Ship destroyed.';
     }
     if (this.state.reactorTemp >= 200 && this.state.globalOxygen < 20) {
       this.state.gameOver = true;

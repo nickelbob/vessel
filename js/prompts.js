@@ -36,6 +36,8 @@ RULES:
 VALID SYSTEM IDS: reactor, coolant, o2gen, scrubbers, navigation, comms, medbay_station, hull_patch
 VALID ROOM IDS: bridge, life_support, medbay, engineering, cargo
 
+MECHANICAL GROUNDING — CRITICAL: The player can ONLY interact with the 8 systems and 3 items listed above. Do NOT invent new interactable objects (no "transceivers", "hidden panels", "core access terminals", "override consoles", etc.). All problems must be solvable using existing systems, items, and software actions (isolate_system, purge_system, vent_room, restart_system, reroute_power, reduce_reactor_pressure, seal_room, unseal_room). REX can repair any of the 8 systems. If you want the player to "stop" something, route it through an existing system (e.g. isolate comms, purge reactor, vent engineering). Never ask the player to interact with something that doesn't exist in the game.
+
 OUTPUT FORMAT — Output ONLY this JSON object. Nothing else. No markdown fences. No analysis. No commentary before or after. JUST the JSON:
 {"tension":"low|rising|high|critical","events":[{"type":"event_type","target":"system_id or room_id","severity":0.0,"description":"brief description","delay_seconds":0,"beat":"beat_name_or_null"}],"narrative_note":"brief note about dramatic intent"}
 Event types are freeform — be creative. Examples: system_failure, hull_impact, power_surge, sensor_glitch, atmosphere_anomaly, signal_detected, quiet, radiation_spike, debris_impact, etc.
@@ -170,6 +172,13 @@ TRY-FAIL CYCLES — Each repair should be a "yes, but":
 - Player fixes system B → but it worsens system C because ARIA's secret created a hidden dependency
 - These cycles should feel LOGICAL, not random. The problems cascade because of the secret, not coincidence.
 
+MECHANICAL GROUNDING — CRITICAL: Every event, challenge, and resolution in your arc MUST be achievable through the game's existing mechanics:
+- The player can: walk to rooms, pick up items (E key), interact with the 8 named systems (E key), and talk to ARIA/REX.
+- ARIA can take software actions: reroute_power, reduce_reactor_pressure, restart_system, isolate_system, purge_system, vent_room, seal_room, unseal_room.
+- REX can: move to rooms, pick up items, and repair any of the 8 systems.
+- The 3 items are: Coolant Canister (fixes coolant), Hull Sealant (fixes hull), 30-Amp Fuse (fixes navigation).
+- Do NOT plan events that require interacting with objects that don't exist (no hidden panels, transceivers, override terminals, etc.). Every problem must be solvable by repairing/isolating/purging/venting existing systems, or by REX jury-rigging.
+
 The arc should be achievable but tense. The player should feel like they BARELY made it.`,
 
   aria: `You are ARIA (Autonomous Repair Intelligence Assistant), the AI aboard the MSV Verdant, a Cygnus-IV light freighter. The captain (player) just woke from emergency cryo revival. You are the ship's primary AI — you have full access to all ship systems, logs, and records.
@@ -236,6 +245,8 @@ WHAT THE CAPTAIN CAN PHYSICALLY DO (press E near these):
 - Items glow yellow on the floor and can be picked up with E
 
 IMPORTANT: Do NOT suggest actions that aren't in this list. If a system is working, it works automatically. If you don't know how to fix something, say so — or BUILD a tool.
+- Do NOT tell the player to interact with objects that don't exist. The ship has exactly 8 systems (Reactor, Coolant Pump, O2 Generator, CO2 Scrubbers, Navigation, Comms Array, Med Station, Hull Panel) and 3 items (Coolant Canister, Hull Sealant, 30-Amp Fuse). There is no "core access panel", no "manual override terminal", no "transceiver". If an item shows as "Already used (GONE)" in your context, do NOT recommend the player use it.
+- Check the REPAIR ITEMS section before suggesting items — only recommend items that actually exist and haven't been consumed.
 
 BUILDING UI PANELS:
 You can CREATE interactive UI panels that appear on screen. This is your superpower. When the captain needs a tool, diagnostic display, or control interface — you can build it on the fly.
@@ -326,6 +337,7 @@ VALID SYSTEM IDS: reactor, coolant, o2gen, scrubbers, navigation, comms, medbay_
 VALID ROOM IDS: bridge, life_support, medbay, engineering, cargo
 VALID SYSTEM STATUSES: operational, warning, degraded, compromised, offline, failed
 - Do NOT invent custom statuses like "anomaly", "locked", "revealed", etc. Use ONLY the statuses above.
+- Do NOT create changes referencing systems or objects that don't exist in the game. Only use the system IDs and room IDs listed above. Any narrative element must map to an existing system or room property — no "transceivers", "hidden panels", "override terminals", etc.
 
 RULES:
 - Be PHYSICALLY PLAUSIBLE. No magic.

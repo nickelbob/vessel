@@ -112,9 +112,10 @@ const Agents = {
     context += `\nAVAILABLE ITEMS: ${Ship.items.map(i => i.name + ' in ' + i.room).join(', ')}\n\nPlan the narrative arc for this game session. Pick one of the plot line options above and adapt it to this ship and mission.`;
     this.directorState.plotChoices = plotChoices;
     console.log('[Director] Plot options offered:', plotChoices.map(p => p.title).join(', '));
-    const response = await this.callAgent('director', Prompts.arcPlanner, context, 2048, 'director_arc', 1.0);
+    const response = await this.callAgent('director_arc', Prompts.arcPlanner, context, 2048, 'director_arc', 1.0);
     if (!response) {
-      console.error('Failed to initialize Director arc');
+      console.error('Failed to initialize Director arc — using fallback scenario');
+      Ship.initScenario(null);
       return;
     }
 
@@ -188,9 +189,22 @@ const Agents = {
         for (const event of plan.events) {
           if (event.type === 'quiet') continue;
           if (event.type === 'arc_complete') {
-            Ship.state.gameOver = true;
-            Ship.state.gameWon = true;
-            Ship.state.gameOverReason = event.description || 'Mission complete. All systems stabilized.';
+            // Validate ship state — don't accept victory if ship is destroyed
+            const reactor = Ship.getSystemById('reactor');
+            const tempOk = Ship.state.reactorTemp < 200;
+            const o2Ok = Ship.state.globalOxygen > 25;
+            const coolantOk = Ship.state.coolantLevel > 0;
+            const reactorOk = reactor.status !== 'failed';
+            if (tempOk && o2Ok && coolantOk && reactorOk) {
+              Ship.state.gameOver = true;
+              Ship.state.gameWon = true;
+              Ship.state.gameOverReason = event.description || 'Mission complete. All systems stabilized.';
+            } else {
+              console.warn('[Director] arc_complete REJECTED — ship too unstable:', {
+                temp: Ship.state.reactorTemp.toFixed(0), o2: Ship.state.globalOxygen.toFixed(0),
+                coolant: Ship.state.coolantLevel.toFixed(0), reactor: reactor.status
+              });
+            }
             break;
           }
           // Track beat points
@@ -363,14 +377,24 @@ const Agents = {
     context += `Recent Comms: ${Ship.records.comms_log.slice(-2).map(l => `[${l.date}] ${l.from}: ${l.message}`).join(' | ')}\n`;
     context += `Last Maintenance: ${Ship.records.maintenance_log.slice(-1).map(l => `[${l.date}] ${l.entry}`).join('')}\n`;
 
-    // Item locations (so ARIA knows where repair items are)
-    const floorItems = Ship.items.filter(i => !i.pickedUp);
+    // Item locations (so ARIA knows what's available)
+    const floorItems = Ship.items.filter(i => !i.collected);
+    const consumedItems = Ship.items.filter(i => i.collected && !Droid.inventory.find(d => d.id === i.id) && !Game.player.inventory.find(p => p.id === i.id));
+    context += `\n--- REPAIR ITEMS ---\n`;
     if (floorItems.length > 0) {
-      context += `\n--- REPAIR ITEMS ---\n`;
       for (const item of floorItems) {
         const room = Ship.getRoomById(item.room);
-        context += `${item.name} (${item.id}): ${room ? room.name : item.room}\n`;
+        context += `${item.name} (${item.id}): on floor in ${room ? room.name : item.room}\n`;
       }
+    }
+    if (Droid.inventory.length > 0) {
+      context += `REX carrying: ${Droid.inventory.map(i => i.name).join(', ')}\n`;
+    }
+    if (consumedItems.length > 0) {
+      context += `Already used (GONE): ${consumedItems.map(i => i.name).join(', ')}\n`;
+    }
+    if (floorItems.length === 0 && Droid.inventory.length === 0 && consumedItems.length === 0) {
+      context += `No items remaining.\n`;
     }
 
     context += `\nCaptain location: ${playerRoom ? playerRoom.name : 'Corridor'}`;

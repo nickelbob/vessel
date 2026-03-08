@@ -16,8 +16,9 @@ const ELEVENLABS_VOICES = {
 
 const client = new Anthropic();
 
-// Model selection — Haiku for background JSON agents, Sonnet for player-facing ARIA
+// Model selection — Opus for arc planning, Haiku for ticks, Sonnet for player-facing ARIA
 const AGENT_MODELS = {
+  director_arc: 'claude-opus-4-20250514',
   director: 'claude-haiku-4-5-20251001',
   systems: 'claude-haiku-4-5-20251001',
   aria: 'claude-sonnet-4-20250514',
@@ -358,11 +359,13 @@ const TOKEN_COSTS = {
   // Per million tokens (USD)
   'claude-haiku-4-5-20251001':  { input: 0.80, output: 4.00, cache_read: 0.08, cache_create: 1.00 },
   'claude-sonnet-4-20250514': { input: 3.00, output: 15.00, cache_read: 0.30, cache_create: 3.75 },
+  'claude-opus-4-20250514': { input: 15.00, output: 75.00, cache_read: 1.50, cache_create: 18.75 },
 };
 let sessionCost = 0;
 
 // Conversation histories per agent
 const conversations = {
+  director_arc: [],
   director: [],
   aria: [],
   systems: [],
@@ -525,6 +528,7 @@ app.post('/api/log', (req, res) => {
 });
 
 app.post('/api/reset', (req, res) => {
+  conversations.director_arc = [];
   conversations.director = [];
   conversations.aria = [];
   conversations.systems = [];
