@@ -291,6 +291,21 @@ const Agents = {
         }
       }
 
+      // Spawn dynamic objects
+      if (result.dynamic_objects) {
+        for (const obj of result.dynamic_objects) {
+          Ship.addDynamicObject(obj);
+        }
+      }
+
+      // Remove dynamic objects
+      if (result.remove_objects) {
+        for (const id of result.remove_objects) {
+          Ship.removeDynamicObject(id);
+          console.log(`[Systems] Dynamic object removed: ${id}`);
+        }
+      }
+
       // Place evidence in rooms
       if (result.evidence) {
         for (const ev of result.evidence) {
@@ -662,6 +677,14 @@ const Agents = {
     }
     const damagingConditions = Ship.conditions.filter(c => c.modifiers && c.modifiers.some(m => m.op === 'add_per_second' && m.value !== 0));
     ctx += `\nActive damaging conditions: ${damagingConditions.length}/2 max`;
+    const activeObjs = Ship.dynamicObjects.filter(o => !o.resolved);
+    if (activeObjs.length > 0) {
+      ctx += `\n\n--- DYNAMIC OBJECTS ---\n`;
+      for (const obj of activeObjs) {
+        ctx += `${obj.id} in ${Ship.getRoomById(obj.room)?.name}: "${obj.name}" (actions: ${Object.keys(obj.actions).join(', ')})\n`;
+      }
+    }
+    ctx += `\nDynamic objects on ship: ${activeObjs.length}/3 max`;
     ctx += `\n\nDecide what happens next based on your arc. What act are we in? What should happen now?`;
     return ctx;
   },

@@ -36,7 +36,9 @@ RULES:
 VALID SYSTEM IDS: reactor, coolant, o2gen, scrubbers, navigation, comms, medbay_station, hull_patch
 VALID ROOM IDS: bridge, life_support, medbay, engineering, cargo
 
-MECHANICAL GROUNDING — CRITICAL: The player can ONLY interact with the 8 systems and 3 items listed above. Do NOT invent new interactable objects (no "transceivers", "hidden panels", "core access terminals", "override consoles", etc.). All problems must be solvable using existing systems, items, and software actions (isolate_system, purge_system, vent_room, restart_system, reroute_power, reduce_reactor_pressure, seal_room, unseal_room). REX can repair any of the 8 systems. If you want the player to "stop" something, route it through an existing system (e.g. isolate comms, purge reactor, vent engineering). Never ask the player to interact with something that doesn't exist in the game.
+MECHANICAL GROUNDING: All problems must be solvable using existing systems, items, software actions, or DYNAMIC OBJECTS you spawn. The 8 systems, 3 items, and software actions (isolate_system, purge_system, vent_room, restart_system, reroute_power, reduce_reactor_pressure, seal_room, unseal_room) are always available. REX can repair any of the 8 systems.
+- DYNAMIC OBJECTS: You can request physical props be spawned in rooms via "spawn_object" events. The Systems Engine creates them with defined actions the player/REX can take (inspect, destroy, disable, collect). Use these for narrative-specific objects like hidden devices, mysterious artifacts, damaged relays, etc. Max 1-2 per arc. Use sparingly — they're for key narrative moments (midpoint, climax), not routine problems.
+- Do NOT reference objects that don't exist yet. Spawn them first via an event, THEN reference them in subsequent ticks.
 
 OUTPUT FORMAT — Output ONLY this JSON object. Nothing else. No markdown fences. No analysis. No commentary before or after. JUST the JSON:
 {"tension":"low|rising|high|critical","events":[{"type":"event_type","target":"system_id or room_id","severity":0.0,"description":"brief description","delay_seconds":0,"beat":"beat_name_or_null"}],"narrative_note":"brief note about dramatic intent"}
@@ -172,12 +174,12 @@ TRY-FAIL CYCLES — Each repair should be a "yes, but":
 - Player fixes system B → but it worsens system C because ARIA's secret created a hidden dependency
 - These cycles should feel LOGICAL, not random. The problems cascade because of the secret, not coincidence.
 
-MECHANICAL GROUNDING — CRITICAL: Every event, challenge, and resolution in your arc MUST be achievable through the game's existing mechanics:
-- The player can: walk to rooms, pick up items (E key), interact with the 8 named systems (E key), and talk to ARIA/REX.
-- ARIA can take software actions: reroute_power, reduce_reactor_pressure, restart_system, isolate_system, purge_system, vent_room, seal_room, unseal_room.
-- REX can: move to rooms, pick up items, and repair any of the 8 systems.
-- The 3 items are: Coolant Canister (fixes coolant), Hull Sealant (fixes hull), 30-Amp Fuse (fixes navigation).
-- Do NOT plan events that require interacting with objects that don't exist (no hidden panels, transceivers, override terminals, etc.). Every problem must be solvable by repairing/isolating/purging/venting existing systems, or by REX jury-rigging.
+MECHANICAL GROUNDING: Every event, challenge, and resolution MUST be achievable through game mechanics:
+- The player can: walk to rooms, pick up items (E key), interact with systems and objects (E key), talk to ARIA/REX.
+- ARIA software actions: reroute_power, reduce_reactor_pressure, restart_system, isolate_system, purge_system, vent_room, seal_room, unseal_room.
+- REX can: move to rooms, pick up items, repair any of the 8 systems.
+- The 3 items: Coolant Canister (fixes coolant), Hull Sealant (fixes hull), 30-Amp Fuse (fixes navigation).
+- DYNAMIC OBJECTS: The Systems Engine can spawn physical props in rooms with defined player actions (inspect, destroy, disable, collect). Use these for key narrative moments — a hidden device to destroy, a mysterious artifact to inspect, a damaged relay to disable. Plan 0-2 per arc. They appear as interactable objects the player walks to and presses E on.
 
 The arc should be achievable but tense. The player should feel like they BARELY made it.`,
 

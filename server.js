@@ -288,6 +288,40 @@ const SYSTEMS_SCHEMA = {
         additionalProperties: false,
       },
     },
+    dynamic_objects: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          name: { type: 'string' },
+          room: { type: 'string' },
+          description: { type: 'string' },
+          color: { type: 'string' },
+          sensor_visible: { type: 'boolean' },
+          actions: {
+            type: 'object',
+            additionalProperties: {
+              type: 'object',
+              properties: {
+                label: { type: 'string' },
+                result: { type: 'string' },
+                effect: { type: ['string', 'null'] },
+                condition_id: { type: ['string', 'null'] },
+              },
+              required: ['label', 'result'],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ['id', 'name', 'room', 'description', 'actions'],
+        additionalProperties: false,
+      },
+    },
+    remove_objects: {
+      type: 'array',
+      items: { type: 'string' },
+    },
     alert_message: { type: ['string', 'null'] },
     sound_effect: { type: ['string', 'null'] },
   },

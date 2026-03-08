@@ -241,8 +241,12 @@ const Game = {
       && this.player.y >= cargoR.y + cargoR.h - 50 && this.player.y <= cargoR.y + cargoR.h
       && (Ship.state.viewportDescription || Ship.state.scannerContacts.length > 0);
 
+    const dynObj = Ship.getNearbyDynamicObject(this.player.x, this.player.y);
+
     if (item) {
       prompt.textContent = `[E] Pick up ${item.name}`;
+    } else if (dynObj) {
+      prompt.textContent = `[E] ${dynObj.name}`;
     } else if (nearViewport) {
       prompt.textContent = '[E] Viewport';
     } else if (sys) {
@@ -288,6 +292,13 @@ const Game = {
       return;
     }
 
+    // Dynamic objects (after items, before viewport/systems)
+    const dynObj = Ship.getNearbyDynamicObject(this.player.x, this.player.y);
+    if (dynObj) {
+      this.openDynamicObjectModal(dynObj);
+      return;
+    }
+
     // Viewport interaction — cargo bay near viewport position
     const cargoRoom = Ship.getRoomById('cargo');
     if (cargoRoom && this.player.x >= cargoRoom.x + cargoRoom.w - 50 && this.player.x <= cargoRoom.x + cargoRoom.w
@@ -310,6 +321,39 @@ const Game = {
     if (sys.description) html += `<div class="inspect-row" style="margin-top:4px;color:#666">${sys.description}</div>`;
     InspectModal.open(sys.name.toUpperCase(), html, sys);
     Agents.logAction(`Inspected ${sys.name}`);
+  },
+
+  openDynamicObjectModal(obj) {
+    let html = `<div class="inspect-row" style="color:#ccc;font-style:italic;margin-bottom:8px">${obj.description}</div>`;
+    html += '<div style="margin-top:8px">';
+    for (const [key, action] of Object.entries(obj.actions)) {
+      html += `<button class="inspect-action" data-dynaction="${key}">${action.label}</button>`;
+    }
+    html += '</div>';
+    InspectModal.open(obj.name.toUpperCase(), html, obj);
+
+    // Wire up action buttons
+    for (const [key, action] of Object.entries(obj.actions)) {
+      const btn = document.querySelector(`[data-dynaction="${key}"]`);
+      if (btn) {
+        btn.addEventListener('click', () => {
+          Chat.addMessage('system', action.result);
+          Agents.logAction(`${action.label}: ${obj.name}`);
+          if (action.effect === 'remove') {
+            Ship.removeDynamicObject(obj.id);
+          } else if (action.effect === 'collect') {
+            Ship.removeDynamicObject(obj.id);
+            this.player.inventory.push({ id: obj.id, name: obj.name });
+            Chat.addMessage('system', `Picked up: ${obj.name}`);
+          } else if (action.effect === 'condition_clear' && action.condition_id) {
+            Ship.removeCondition(action.condition_id);
+            Ship.removeDynamicObject(obj.id);
+          }
+          InspectModal.close();
+        });
+      }
+    }
+    Agents.logAction(`Inspected ${obj.name}`);
   },
 
   toggleDiary() {
@@ -462,6 +506,37 @@ const Game = {
         ctx.textAlign = 'center';
         ctx.fillText(item.name, item.x, item.y - 10);
       }
+    }
+
+    // Dynamic objects (diamond shape to distinguish from systems/items)
+    for (const obj of Ship.dynamicObjects) {
+      if (obj.resolved) continue;
+      const color = obj.color || '#f0a';
+      const isNearby = Ship.getNearbyDynamicObject(this.player.x, this.player.y) === obj;
+      const pulse = Math.sin(Date.now() / 400) * 0.3 + 0.7;
+
+      if (isNearby) {
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 12;
+      }
+
+      ctx.save();
+      ctx.translate(obj.x, obj.y);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = `rgba(${parseInt(color.slice(1,3)||'f0',16)}, ${parseInt(color.slice(3,5)||'0a',16)}, ${parseInt(color.slice(5,7)||'aa',16)}, ${pulse})`;
+      ctx.fillRect(-7, -7, 14, 14);
+      ctx.strokeStyle = isNearby ? '#fff' : '#000';
+      ctx.lineWidth = isNearby ? 2 : 1;
+      ctx.strokeRect(-7, -7, 14, 14);
+      ctx.restore();
+
+      ctx.shadowBlur = 0;
+
+      // Label
+      ctx.fillStyle = isNearby ? '#fff' : color;
+      ctx.font = '9px Courier New';
+      ctx.textAlign = 'center';
+      ctx.fillText(obj.name, obj.x, obj.y + 20);
     }
 
     // Player

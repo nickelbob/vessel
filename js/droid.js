@@ -448,6 +448,12 @@ const Droid = {
       }
     }
 
+    // Dynamic objects in room
+    const roomObjs = Ship.dynamicObjects.filter(o => o.room === roomId && !o.resolved);
+    for (const obj of roomObjs) {
+      notes.push(`Unusual object: ${obj.name} — ${obj.description}`);
+    }
+
     // Items on floor
     const items = Ship.items.filter(i => i.room === roomId && !i.collected);
     for (const item of items) {

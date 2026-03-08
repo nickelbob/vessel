@@ -94,6 +94,9 @@ const Ship = {
   // Sensor overrides — what ARIA sees vs reality
   sensorOverrides: {},
 
+  // Dynamic objects — narrative props spawned mid-game by the Director/Systems Engine
+  dynamicObjects: [],
+
   getRoomAt(x, y) {
     return this.rooms.find(r => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
   },
@@ -194,6 +197,60 @@ const Ship = {
       value,
       expires: this.state.time + (duration || 60),
     };
+  },
+
+  // --- Dynamic Object helpers ---
+
+  addDynamicObject(obj) {
+    // Validate room
+    const room = this.getRoomById(obj.room);
+    if (!room) {
+      console.warn(`[Ship] Dynamic object rejected — invalid room: ${obj.room}`);
+      return false;
+    }
+    // Hard cap: 3 dynamic objects max
+    const active = this.dynamicObjects.filter(o => !o.resolved);
+    if (active.length >= 3) {
+      console.warn(`[Ship] Dynamic object rejected — at cap (3 max): ${obj.id}`);
+      return false;
+    }
+    // Dedup by ID
+    this.dynamicObjects = this.dynamicObjects.filter(o => o.id !== obj.id);
+    // Assign position within room bounds if not specified
+    if (!obj.x || !obj.y) {
+      obj.x = room.x + 30 + Math.random() * (room.w - 60);
+      obj.y = room.y + 30 + Math.random() * (room.h - 60);
+    }
+    obj.resolved = false;
+    obj.color = obj.color || '#f0a';
+    obj.sensorVisible = obj.sensorVisible ?? obj.sensor_visible ?? false;
+    this.dynamicObjects.push(obj);
+    console.log(`[Ship] Dynamic object added: ${obj.name} in ${room.name}`);
+    return true;
+  },
+
+  removeDynamicObject(id) {
+    const obj = this.dynamicObjects.find(o => o.id === id);
+    if (obj) obj.resolved = true;
+  },
+
+  getDynamicObjectById(id) {
+    return this.dynamicObjects.find(o => o.id === id && !o.resolved);
+  },
+
+  getNearbyDynamicObject(x, y, maxDist) {
+    const dist = maxDist || 30;
+    let closest = null;
+    let closestDist = dist;
+    for (const obj of this.dynamicObjects) {
+      if (obj.resolved) continue;
+      const d = Math.sqrt((obj.x - x) ** 2 + (obj.y - y) ** 2);
+      if (d < closestDist) {
+        closest = obj;
+        closestDist = d;
+      }
+    }
+    return closest;
   },
 
   clearExpired() {
@@ -337,6 +394,18 @@ const Ship = {
     // Viewport (actual perspective only)
     if (!sensors && this.state.viewportDescription) {
       s += `\n--- VIEWPORT ---\n${this.state.viewportDescription}\n`;
+    }
+
+    // Dynamic objects
+    const visibleObjs = this.dynamicObjects.filter(o => !o.resolved && (!sensors || o.sensorVisible));
+    if (visibleObjs.length > 0) {
+      s += '\n--- DYNAMIC OBJECTS ---\n';
+      for (const obj of visibleObjs) {
+        const objRoom = this.getRoomById(obj.room);
+        s += `${obj.name} [${objRoom?.name || obj.room}]: ${obj.description}`;
+        if (obj.actions) s += ` (actions: ${Object.keys(obj.actions).join(', ')})`;
+        s += '\n';
+      }
     }
 
     // Show active conditions (actual perspective only — ARIA can't see these)
@@ -550,6 +619,7 @@ const Ship = {
     // Clear any leftover state
     this.conditions = [];
     this.sensorOverrides = {};
+    this.dynamicObjects = [];
 
     // Reset all systems to operational defaults
     for (const sys of this.systems) {
