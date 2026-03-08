@@ -48,14 +48,49 @@ const Agents = {
     if (this.directorState.arcInitialized) return;
     this.directorState.arcInitialized = true;
 
+    const params = new URLSearchParams(window.location.search);
+
+    // --- RETRY MODE: reuse the exact same Director arc from sessionStorage ---
+    if (params.get('retry') === '1') {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem('retryArc'));
+        const savedPlots = JSON.parse(sessionStorage.getItem('retryPlots'));
+        if (saved) {
+          this.directorState.narrativeArc = saved;
+          this.directorState.ariaSecret = saved.aria_secret || null;
+          this.directorState.beatsReached = {};
+          this.directorState.plotChoices = savedPlots || [];
+          console.log('[Director] RETRY MODE — reusing arc:', saved.title);
+          if (saved.setup) {
+            Ship.initScenario(saved.setup);
+          }
+          return;
+        }
+      } catch (e) {
+        console.warn('[Director] Retry arc not found, generating new one');
+      }
+    }
+
     // Force variety: pick 2 random starting systems so the LLM can't default to nav/comms
     const allSystems = ['reactor', 'coolant', 'o2gen', 'scrubbers', 'navigation', 'comms', 'medbay_station', 'hull_patch'];
     const shuffled = allSystems.sort(() => Math.random() - 0.5);
     const mandatorySystems = shuffled.slice(0, 2);
 
-    // Select 5 random plot lines for the Director to choose from
-    const shuffledPlots = [...PlotLines].sort(() => Math.random() - 0.5);
-    const plotChoices = shuffledPlots.slice(0, 5);
+    // Check for replay param — force a specific plot line (new Director interpretation)
+    const replayId = params.get('replay');
+    let plotChoices;
+    if (replayId) {
+      const forced = PlotLines.find(p => p.id === replayId);
+      if (forced) {
+        plotChoices = [forced];
+        console.log('[Director] REPLAY MODE — forcing plot:', forced.title);
+      }
+    }
+    if (!plotChoices) {
+      // Select 5 random plot lines for the Director to choose from
+      const shuffledPlots = [...PlotLines].sort(() => Math.random() - 0.5);
+      plotChoices = shuffledPlots.slice(0, 5);
+    }
 
     let context = `MANDATORY STARTING SYSTEMS: ${mandatorySystems.join(', ')}. You MUST use these two systems as initial_damage. Do NOT substitute others.\n\n`;
 
@@ -97,6 +132,12 @@ const Agents = {
           console.log('[Director] Try-fail cycles:', arc.acts.act2_confrontation.try_fail_cycles.join(' → '));
         }
       }
+
+      // Save arc for potential retry
+      try {
+        sessionStorage.setItem('retryArc', JSON.stringify(arc));
+        sessionStorage.setItem('retryPlots', JSON.stringify(plotChoices));
+      } catch (e) { /* storage full, ignore */ }
 
       // Apply dynamic scenario setup
       if (arc.setup) {

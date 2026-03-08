@@ -558,6 +558,17 @@ const Game = {
     }
   },
 
+  _retryArc() {
+    // Save current arc to sessionStorage and reload with retry flag
+    try {
+      const arc = Agents.directorState.narrativeArc;
+      const plots = Agents.directorState.plotChoices;
+      if (arc) sessionStorage.setItem('retryArc', JSON.stringify(arc));
+      if (plots) sessionStorage.setItem('retryPlots', JSON.stringify(plots));
+    } catch (e) { /* ignore */ }
+    window.location.href = '/?retry=1';
+  },
+
   showGameOverOverlay() {
     const won = Ship.state.gameWon;
     const arc = Agents.directorState.narrativeArc;
@@ -643,17 +654,37 @@ const Game = {
         html += `</div>`;
       }
 
-      // Credit the plot line inspiration
+      // Credit the plot line inspiration — find which plot was chosen
       const plots = Agents.directorState.plotChoices;
       if (plots && plots.length > 0) {
-        const inspirations = plots.map(p => p.title).join(' / ');
-        html += `<div style="color:#666;font-size:11px;margin-top:8px;font-style:italic">Plot seeds: ${inspirations}</div>`;
+        const arcTitle = (arc.title || '').toLowerCase();
+        const chosen = plots.find(p => arcTitle.includes(p.title.toLowerCase()) || p.title.toLowerCase().includes(arcTitle));
+        if (chosen && chosen.inspired_by) {
+          html += `<div style="color:#8af;font-size:12px;margin-top:10px">Narrative inspired by the works of <b>${chosen.inspired_by}</b></div>`;
+        }
+        const seedTitles = plots.filter(p => p !== chosen).map(p => p.title).join(' / ');
+        if (seedTitles) {
+          html += `<div style="color:#555;font-size:10px;margin-top:4px;font-style:italic">Other seeds considered: ${seedTitles}</div>`;
+        }
       }
-      html += `<div style="color:#555;font-size:10px;margin-top:4px">Narrative inspired by Lem, Watts, Butler, Dick, VanderMeer, Clarke, Strugatsky, Heinlein, Leckie, Chiang & others</div>`;
     }
 
     html += `<div style="color:#888;font-size:13px;margin-top:16px">Survived: ${mins}m ${secs}s</div>`;
     html += `<div style="color:#6c6;font-size:13px">API cost: $${cost.toFixed(4)}</div>`;
+
+    // --- Retry / Replay / New Game buttons ---
+    const plots2 = Agents.directorState.plotChoices;
+    const arcTitle2 = (arc?.title || '').toLowerCase();
+    const chosenPlot = plots2?.find(p => arcTitle2.includes(p.title.toLowerCase()) || p.title.toLowerCase().includes(arcTitle2));
+    const replayId = chosenPlot?.id;
+    const btnStyle = 'padding:8px 16px;cursor:pointer;font-size:12px;font-family:inherit;';
+    html += `<div style="display:flex;gap:10px;justify-content:center;margin-top:20px;flex-wrap:wrap">`;
+    html += `<button onclick="Game._retryArc()" style="${btnStyle}background:#3a1a1a;color:#f88;border:1px solid #8a4a4a">Retry This Story</button>`;
+    if (replayId) {
+      html += `<button onclick="window.location.href='/?replay=${replayId}'" style="${btnStyle}background:#1a3a5c;color:#8cf;border:1px solid #4a8abf">New Take on "${chosenPlot.title}"</button>`;
+    }
+    html += `<button onclick="window.location.href='/'" style="${btnStyle}background:#1a3a1a;color:#8f8;border:1px solid #4a8a4a">New Story</button>`;
+    html += `</div>`;
 
     const overlay = document.createElement('div');
     overlay.id = 'gameover-overlay';
