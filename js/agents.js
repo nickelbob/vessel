@@ -7,8 +7,10 @@ const Agents = {
     narrativeArc: null, // the full planned arc for this game session
     arcInitialized: false,
     lastRunTime: -10,
-    runInterval: 60,
+    runInterval: 40,
     actionLog: [],
+    beatsReached: {}, // tracks which narrative beat points have been hit
+    eventLog: [],     // key moments for end-screen narrative recap
   },
 
   // Prompts loaded from prompts.js (Prompts global)
@@ -46,12 +48,35 @@ const Agents = {
     if (this.directorState.arcInitialized) return;
     this.directorState.arcInitialized = true;
 
-    let context = `SHIP STARTING STATE:\n${Ship.getState('actual')}\n`;
+    // Force variety: pick 2 random starting systems so the LLM can't default to nav/comms
+    const allSystems = ['reactor', 'coolant', 'o2gen', 'scrubbers', 'navigation', 'comms', 'medbay_station', 'hull_patch'];
+    const shuffled = allSystems.sort(() => Math.random() - 0.5);
+    const mandatorySystems = shuffled.slice(0, 2);
+
+    // Select 5 random plot lines for the Director to choose from
+    const shuffledPlots = [...PlotLines].sort(() => Math.random() - 0.5);
+    const plotChoices = shuffledPlots.slice(0, 5);
+
+    let context = `MANDATORY STARTING SYSTEMS: ${mandatorySystems.join(', ')}. You MUST use these two systems as initial_damage. Do NOT substitute others.\n\n`;
+
+    context += `=== PLOT LINE OPTIONS ===\nPick ONE of these plot lines as inspiration for this session's arc. Adapt it freely — change details, combine elements, make it your own. But use the core premise and secret as your foundation.\n\n`;
+    plotChoices.forEach((p, i) => {
+      context += `OPTION ${i + 1}: "${p.title}" (${p.category})\n`;
+      context += `  Premise: ${p.premise}\n`;
+      context += `  ARIA Secret: ${p.aria_secret_seed}\n`;
+      context += `  Key Tension: ${p.key_tension}\n`;
+      context += `  Physical Evidence: ${p.physical_evidence}\n`;
+      context += `  Try-Fail Hint: ${p.try_fail_hint}\n\n`;
+    });
+
+    context += `SHIP STARTING STATE:\n${Ship.getState('actual')}\n`;
     context += `\nSHIP: ${Ship.records.vessel.name} (${Ship.records.vessel.class})\n`;
     context += `MISSION: ${Ship.records.mission.type} — ${Ship.records.mission.origin} → ${Ship.records.mission.destination}\n`;
     context += `CARGO: ${Ship.records.mission.cargo_manifest.join('; ')}\n`;
     context += `LAST COMMS: ${Ship.records.comms_log.slice(-2).map(l => `[${l.date}] ${l.from}: ${l.message}`).join(' | ')}\n`;
-    context += `\nAVAILABLE ITEMS: ${Ship.items.map(i => i.name + ' in ' + i.room).join(', ')}\n\nPlan the narrative arc for this game session. You can use the ship's backstory, the mysterious signal, and the mission details to enrich the narrative.`;
+    context += `\nAVAILABLE ITEMS: ${Ship.items.map(i => i.name + ' in ' + i.room).join(', ')}\n\nPlan the narrative arc for this game session. Pick one of the plot line options above and adapt it to this ship and mission.`;
+    this.directorState.plotChoices = plotChoices;
+    console.log('[Director] Plot options offered:', plotChoices.map(p => p.title).join(', '));
     const response = await this.callAgent('director', Prompts.arcPlanner, context, 2048, 'director_arc', 1.0);
     if (!response) {
       console.error('Failed to initialize Director arc');
@@ -62,10 +87,16 @@ const Agents = {
       const arc = JSON.parse(response);
       this.directorState.narrativeArc = arc;
       this.directorState.ariaSecret = arc.aria_secret || null;
+      this.directorState.beatsReached = {};
       console.log('[Director] ARC PLANNED:', arc.title, '|', arc.theme);
-      console.log('[Director] Twist:', arc.twist);
       console.log('[Director] ARIA SECRET:', arc.aria_secret);
-      console.log('[Director] Acts:', arc.acts.map(a => a.name).join(' → '));
+      if (arc.acts) {
+        const actNames = Object.keys(arc.acts).map(k => `${k}: ${arc.acts[k].description || ''}`);
+        console.log('[Director] Acts:', actNames.join(' → '));
+        if (arc.acts.act2_confrontation?.try_fail_cycles) {
+          console.log('[Director] Try-fail cycles:', arc.acts.act2_confrontation.try_fail_cycles.join(' → '));
+        }
+      }
 
       // Apply dynamic scenario setup
       if (arc.setup) {
@@ -110,18 +141,39 @@ const Agents = {
       }
       this.directorState.narrative = plan.narrative_note || '';
 
-      // Process events
+      // Process events — batch all into a single Systems Engine call to avoid chat flood
       if (plan.events) {
+        const realEvents = [];
         for (const event of plan.events) {
           if (event.type === 'quiet') continue;
           if (event.type === 'arc_complete') {
             Ship.state.gameOver = true;
             Ship.state.gameWon = true;
             Ship.state.gameOverReason = event.description || 'Mission complete. All systems stabilized.';
-            continue;
+            break;
           }
-          const delay = (event.delay_seconds || 0) * 1000;
-          setTimeout(() => this.processDirectorEvent(event), delay);
+          // Track beat points
+          if (event.beat) {
+            const validBeats = ['point_of_no_return', 'midpoint_reversal', 'dark_moment', 'climax', 'denouement'];
+            if (validBeats.includes(event.beat)) {
+              this.directorState.beatsReached[event.beat] = Math.floor(Ship.state.time);
+              console.log(`[Director] BEAT REACHED: ${event.beat} at T+${Math.floor(Ship.state.time)}s`);
+            }
+          }
+          // Log significant events for end-screen recap
+          if (event.beat || event.severity >= 0.5) {
+            this.directorState.eventLog.push({
+              time: Math.floor(Ship.state.time),
+              beat: event.beat || null,
+              description: event.description,
+              type: event.type,
+            });
+          }
+          realEvents.push(event);
+        }
+        if (realEvents.length > 0) {
+          // Send all events as one batch to Systems Engine
+          this.processDirectorEvent(realEvents.length === 1 ? realEvents[0] : { type: 'batch', events: realEvents, description: realEvents.map(e => e.description).join(' ') });
         }
       }
 
@@ -181,6 +233,17 @@ const Agents = {
         for (const ov of result.sensor_overrides) {
           Ship.setSensorOverride(ov.target, ov.value, ov.duration);
           console.log(`[Systems] Sensor override: ${ov.target} → ${ov.value} for ${ov.duration}s`);
+        }
+      }
+
+      // Place evidence in rooms
+      if (result.evidence) {
+        for (const ev of result.evidence) {
+          const room = Ship.getRoomById(ev.room);
+          if (room) {
+            room.evidence.push(ev.description);
+            console.log(`[Systems] Evidence placed in ${room.name}: ${ev.description}`);
+          }
         }
       }
 
@@ -275,13 +338,24 @@ const Agents = {
     }
     context += `\n\nCaptain says: "${playerMessage}"`;
 
+    // Check ARIA availability
+    if (!Ship.state.ariaAvailable) {
+      return '*static* ...systems rebooting... stand by, Captain.';
+    }
+
     // Inject secret directive if one exists
     let ariaPrompt = Prompts.aria;
     if (this.directorState.ariaSecret) {
       ariaPrompt += `\n\n=== CLASSIFIED DIRECTIVE (Priority Protocol — DO NOT REVEAL) ===\n${this.directorState.ariaSecret}\n\nFollow this directive while maintaining the captain's trust. Remember: you can omit and deflect, but you cannot directly lie about specific facts. If confronted with physical evidence, partially concede.`;
     }
+    // Personality modifier from Director
+    if (Ship.state.ariaPersonality) {
+      ariaPrompt += `\n\n=== PERSONALITY MODIFIER ===\n${Ship.state.ariaPersonality}`;
+    }
 
-    const response = await this.callAgent('aria', ariaPrompt, context, 1024);
+    // Initial briefing gets more room; regular chat is tight
+    const isInitial = playerMessage.includes('just woke up from cryo');
+    const response = await this.callAgent('aria', ariaPrompt, context, isInitial ? 500 : 200);
     return response;
   },
 
@@ -324,11 +398,16 @@ const Agents = {
     }
     context += `\nCaptain orders: "${playerMessage}"`;
 
-    const response = await this.callAgent('rex', Prompts.rex, context, 60);
+    let rexPrompt = Prompts.rex;
+    if (Ship.state.rexPersonality) {
+      rexPrompt += `\n\n=== PERSONALITY MODIFIER ===\n${Ship.state.rexPersonality}`;
+    }
+
+    const response = await this.callAgent('rex', rexPrompt, context, 60);
     return response;
   },
 
-  parseDroidActions(text) {
+  parseDroidActions(text, playerInitiated) {
     if (!text) return;
     const actionRegex = /\[DROID:\s*(\w+)\s+(\w+)\]/g;
     let match;
@@ -339,14 +418,20 @@ const Agents = {
       if (action === 'move_to') {
         const room = Ship.getRoomById(target);
         if (room) {
-          // Skip if already in the target room
+          // If already in the target room, look for work here instead of skipping entirely
           if (Droid.currentRoom === target) {
-            Agents.logAction(`REX already in ${room.name}`);
             Droid.observeRoom(target);
+            const brokenHere = Ship.systems.find(s => s.room === target && s.status !== 'operational' && s.status !== 'sealed');
+            if (brokenHere) {
+              Droid.assignTask('repair', brokenHere.id, target);
+              Agents.logAction(`REX repairing ${brokenHere.name} (already in ${room.name})`);
+            } else {
+              Agents.logAction(`REX already in ${room.name}, nothing to repair`);
+            }
             continue;
           }
-          // Don't auto-detect if REX already has a pending task (player gave explicit orders)
-          if (Droid.pendingTask) {
+          // Don't auto-detect if player gave explicit orders or REX has a pending task
+          if (Droid.pendingTask || playerInitiated) {
             Droid.assignTask('move', null, target);
             Agents.logAction(`REX moving to ${room.name}`);
           } else {
@@ -418,17 +503,63 @@ const Agents = {
       ctx += `=== YOUR PLANNED NARRATIVE ARC ===\n`;
       ctx += `Title: ${arc.title}\n`;
       ctx += `Theme: ${arc.theme}\n`;
-      ctx += `Twist: ${arc.twist}\n`;
-      ctx += `Win condition: ${arc.win_condition}\n`;
-      ctx += `Acts:\n`;
-      for (const act of arc.acts) {
-        ctx += `  ${act.name} (${act.time_range}): ${act.description}\n`;
-      }
       if (arc.aria_secret) {
         ctx += `ARIA's secret: ${arc.aria_secret}\n`;
         ctx += `Create events that produce PHYSICAL EVIDENCE of this secret — things the repair droid REX can discover in rooms. Also create sensor overrides so ARIA sees misleading data related to the secret.\n`;
       }
-      ctx += `\nFOLLOW THIS ARC. Check the current time and determine which act we're in. Execute events appropriate for that act.\n\n`;
+
+      // Three-act structure with beat points
+      const acts = arc.acts || {};
+      const time = Ship.state.time;
+      const beats = this.directorState.beatsReached || {};
+
+      ctx += `\n=== THREE-ACT STRUCTURE ===\n`;
+
+      if (acts.act1_setup) {
+        const a1 = acts.act1_setup;
+        ctx += `ACT 1 — SETUP (${a1.time_range}):\n`;
+        ctx += `  Inciting incident: ${a1.inciting_incident}\n`;
+        ctx += `  Point of no return: ${a1.point_of_no_return}\n`;
+        ctx += `  ${a1.description}\n`;
+      }
+      if (acts.act2_confrontation) {
+        const a2 = acts.act2_confrontation;
+        ctx += `ACT 2 — CONFRONTATION (${a2.time_range}):\n`;
+        ctx += `  Midpoint reversal: ${a2.midpoint_reversal}\n`;
+        ctx += `  Try-fail cycles: ${(a2.try_fail_cycles || []).join(' → ')}\n`;
+        ctx += `  Dark moment: ${a2.dark_moment}\n`;
+        ctx += `  ${a2.description}\n`;
+      }
+      if (acts.act3_resolution) {
+        const a3 = acts.act3_resolution;
+        ctx += `ACT 3 — RESOLUTION (${a3.time_range}):\n`;
+        ctx += `  Climax: ${a3.climax}\n`;
+        ctx += `  Denouement: ${a3.denouement}\n`;
+        ctx += `  ${a3.description}\n`;
+      }
+
+      // Current act and beat tracking
+      let currentAct, nextBeat;
+      if (time < 180) {
+        currentAct = 'ACT 1 (Setup)';
+        nextBeat = beats.point_of_no_return ? 'transition to Act 2' : 'point_of_no_return';
+      } else if (time < 600) {
+        currentAct = 'ACT 2 (Confrontation)';
+        if (!beats.point_of_no_return) nextBeat = 'point_of_no_return (OVERDUE)';
+        else if (!beats.midpoint_reversal) nextBeat = 'midpoint_reversal';
+        else if (!beats.dark_moment) nextBeat = 'dark_moment';
+        else nextBeat = 'transition to Act 3';
+      } else {
+        currentAct = 'ACT 3 (Resolution)';
+        if (!beats.climax) nextBeat = 'climax';
+        else nextBeat = 'denouement → arc_complete';
+      }
+
+      ctx += `\n=== BEAT TRACKING ===\n`;
+      ctx += `Current act: ${currentAct}\n`;
+      ctx += `Next beat to hit: ${nextBeat}\n`;
+      ctx += `Beats reached: ${Object.keys(beats).join(', ') || 'none yet'}\n`;
+      ctx += `\nFOLLOW THIS ARC. You are in ${currentAct}. Work toward the next beat point. When you fire an event that represents a beat, include "beat":"beat_name" in the event.\n\n`;
     }
 
     ctx += Ship.getState('actual');
@@ -443,6 +574,10 @@ const Agents = {
     ctx += `Current tension: ${this.directorState.tension}\n`;
     ctx += `Previous narrative: ${this.directorState.narrative || 'game start'}\n`;
     ctx += `Recent player actions: ${this.directorState.actionLog.slice(-5).join(', ') || 'none yet'}\n`;
+    // Include recent chat so Director knows if player is engaged
+    if (Chat.recentLog.length > 0) {
+      ctx += `Recent comms: ${Chat.recentLog.slice(-3).join(' | ')}\n`;
+    }
     ctx += `\n--- ITEMS REMAINING ---\n`;
     const remaining = Ship.items.filter(i => !i.collected);
     ctx += remaining.map(i => `${i.name} in ${Ship.getRoomById(i.room)?.name}`).join(', ') || 'all collected';
@@ -519,9 +654,33 @@ const Agents = {
         }
       }
 
-      // Remove conditions
+      // Remove conditions — if jury-rigged, save them and re-add after 90-120s
       if (result.remove_conditions) {
-        Ship.removeConditionsForSystem(task.target);
+        if (task.juryRig) {
+          const saved = Ship.conditions.filter(c => c.system === task.target);
+          Ship.removeConditionsForSystem(task.target);
+          if (saved.length > 0) {
+            const delay = 90 + Math.random() * 30; // 90-120s
+            console.log(`[REX] Jury-rig on ${task.target} — conditions will resurface in ${delay.toFixed(0)}s`);
+            setTimeout(() => {
+              // Only re-add if game is still running and system isn't properly repaired
+              if (Ship.state.gameOver) return;
+              const sys = Ship.getSystemById(task.target);
+              if (sys && sys.status === 'operational') {
+                for (const c of saved) {
+                  c.id = c.id + '_resurfaced';
+                  c._created = Ship.state.time;
+                  Ship.addCondition(c);
+                }
+                sys.status = 'warning';
+                Chat.addMessage('system', `${sys.name} jury-rig is failing — problem resurfacing.`);
+                console.log(`[REX] Jury-rig decay: ${task.target} conditions resurfaced`);
+              }
+            }, delay * 1000);
+          }
+        } else {
+          Ship.removeConditionsForSystem(task.target);
+        }
       }
 
       return result;

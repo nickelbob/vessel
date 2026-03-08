@@ -48,16 +48,8 @@ const ShipRecords = {
   ],
   captains_diary: [
     {
-      date: '2193-01-15',
-      entry: `Departure day. Watched Ceres shrink to a dot. Five months solo with an AI and a droid. ARIA seems competent. REX asked me three times if I'd packed enough thermal paste. Three times.`,
-    },
-    {
-      date: '2193-02-05',
-      entry: `Past Jupiter. Ship runs itself. Found a bottle of Ganymede whiskey in the cargo bay — not on the manifest. Someone at Ceres slipped it in. Drank half watching the stars. ARIA asked if I was "experiencing emotional distress." I told her I was experiencing good whiskey.`,
-    },
-    {
       date: '2193-02-13',
-      entry: `Last entry before the freeze. REX gave me a 40-minute "pre-cryogenic safety briefing." Told him ARIA's the one in charge. He looked genuinely offended.\n\nSee you on the other side. If anyone reads this and I didn't wake up — tell Elena I was going to call.`,
+      entry: `Last entry before cryo. Five months solo on a freighter — just me, ARIA, and REX. Could be worse.\n\nSee you on the other side. If anyone reads this and I didn't wake up — tell Elena I was going to call.`,
     },
   ],
 };

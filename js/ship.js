@@ -1,10 +1,10 @@
 const Ship = {
   rooms: [
-    { id: 'bridge', name: 'Bridge', x: 50, y: 40, w: 160, h: 120, color: '#1a1a2e', oxygen: 100, hull: 100, powered: true },
-    { id: 'life_support', name: 'Life Support', x: 310, y: 40, w: 160, h: 120, color: '#1a2e1a', oxygen: 100, hull: 100, powered: true },
-    { id: 'medbay', name: 'Medbay', x: 570, y: 40, w: 160, h: 120, color: '#2e1a2e', oxygen: 100, hull: 100, powered: true },
-    { id: 'engineering', name: 'Engineering', x: 50, y: 280, w: 160, h: 120, color: '#2e2e1a', oxygen: 100, hull: 100, powered: true },
-    { id: 'cargo', name: 'Cargo Bay', x: 310, y: 280, w: 160, h: 120, color: '#1a2e2e', oxygen: 100, hull: 100, powered: true },
+    { id: 'bridge', name: 'Bridge', x: 50, y: 40, w: 160, h: 120, color: '#1a1a2e', oxygen: 100, hull: 100, powered: true, sealed: false, evidence: [] },
+    { id: 'life_support', name: 'Life Support', x: 310, y: 40, w: 160, h: 120, color: '#1a2e1a', oxygen: 100, hull: 100, powered: true, sealed: false, evidence: [] },
+    { id: 'medbay', name: 'Medbay', x: 570, y: 40, w: 160, h: 120, color: '#2e1a2e', oxygen: 100, hull: 100, powered: true, sealed: false, evidence: [] },
+    { id: 'engineering', name: 'Engineering', x: 50, y: 280, w: 160, h: 120, color: '#2e2e1a', oxygen: 100, hull: 100, powered: true, sealed: false, evidence: [] },
+    { id: 'cargo', name: 'Cargo Bay', x: 310, y: 280, w: 160, h: 120, color: '#1a2e2e', oxygen: 100, hull: 100, powered: true, sealed: false, evidence: [] },
   ],
 
   corridors: [
@@ -67,9 +67,16 @@ const Ship = {
     driftSpeed: 0,
     driftDistance: 1000,
     globalOxygen: 100,
+    fuel: 100,
     time: 0,
     gameOver: false,
     gameOverReason: '',
+    // Narrative state — set by Director
+    scannerContacts: [],
+    viewportDescription: '',
+    ariaAvailable: true,
+    ariaPersonality: '', // appended to ARIA prompt by Director
+    rexPersonality: '',  // appended to REX prompt by Director
   },
 
   items: [
@@ -268,13 +275,22 @@ const Ship = {
     s += `Power: ${sv('state.totalPower', this.state.totalPower).toFixed(0)}% output | ${this.state.powerDemand.toFixed(0)}% demand\n`;
     s += `Reactor Temp: ${sv('state.reactorTemp', this.state.reactorTemp).toFixed(0)}C (critical at 200C)\n`;
     s += `Coolant: ${sv('state.coolantLevel', this.state.coolantLevel).toFixed(0)}%\n`;
+    if (this.state.fuel < 100) s += `Fuel: ${sv('state.fuel', this.state.fuel).toFixed(0)}%\n`;
     s += `Drift: ${sv('state.driftDistance', this.state.driftDistance).toFixed(0)}m to asteroid field`;
     if (this.state.driftSpeed > 0) s += ` (closing at ${this.state.driftSpeed.toFixed(1)}m/s)`;
-    s += '\n\n--- ROOMS ---\n';
+    s += '\n';
+    if (!this.state.ariaAvailable && sensors) s += `ARIA: OFFLINE (rebooting)\n`;
+    s += '\n--- ROOMS ---\n';
     for (const r of this.rooms) {
       const o2 = sv(`room.${r.id}.oxygen`, r.oxygen);
       const hull = sv(`room.${r.id}.hull`, r.hull);
-      s += `${r.name}: O2=${o2.toFixed(0)}% | Hull=${hull.toFixed(0)}% | Power=${r.powered ? 'ON' : 'OFF'}\n`;
+      s += `${r.name}: O2=${o2.toFixed(0)}% | Hull=${hull.toFixed(0)}% | Power=${r.powered ? 'ON' : 'OFF'}`;
+      if (r.sealed) s += ' | SEALED';
+      s += '\n';
+      // Show evidence in actual perspective only (REX/Director can see, ARIA can't)
+      if (!sensors && r.evidence && r.evidence.length > 0) {
+        for (const ev of r.evidence) s += `  [EVIDENCE] ${ev}\n`;
+      }
     }
     s += '\n--- SYSTEMS ---\n';
     for (const sys of this.systems) {
@@ -287,6 +303,22 @@ const Ship = {
       }
       if (sys.id === 'navigation') s += ` | Health=${(typeof sys.health === 'number' ? sys.health.toFixed(0) : sys.health)}%`;
       s += '\n';
+    }
+
+    // Scanner contacts (visible to both perspectives)
+    if (this.state.scannerContacts.length > 0) {
+      s += '\n--- SCANNER CONTACTS ---\n';
+      for (const c of this.state.scannerContacts) {
+        s += `${c.id}: ${c.description}`;
+        if (c.bearing) s += ` | Bearing ${c.bearing}`;
+        if (c.distance) s += ` | Distance ${c.distance}`;
+        s += '\n';
+      }
+    }
+
+    // Viewport (actual perspective only)
+    if (!sensors && this.state.viewportDescription) {
+      s += `\n--- VIEWPORT ---\n${this.state.viewportDescription}\n`;
     }
 
     // Show active conditions (actual perspective only — ARIA can't see these)
@@ -306,8 +338,7 @@ const Ship = {
     if (this.state.gameOver) return;
     this.state.time += dt;
 
-    // Apply active conditions first — they modify state before physics
-    this.applyConditions(dt);
+    // Clear expired conditions/overrides
     this.clearExpired();
 
     // Clamp system health to valid range
@@ -337,6 +368,21 @@ const Ship = {
     const cooling = (this.state.coolantLevel / 100) * 30;
     this.state.reactorTemp += (baseHeat - cooling) * dt;
     this.state.reactorTemp = Math.max(80, this.state.reactorTemp);
+
+    // Apply active conditions AFTER physics — so condition heating stacks on top of cooling
+    this.applyConditions(dt);
+
+    // --- Fuel (optional — only matters when Director activates it by setting fuel < 100) ---
+    if (this.state.fuel < 100 && this.state.fuel > 0) {
+      // Reactor output scales with fuel
+      const fuelFactor = Math.max(0.1, this.state.fuel / 100);
+      reactor.powerOutput = Math.min(reactor.powerOutput, fuelFactor * 100);
+    }
+    if (this.state.fuel <= 0) {
+      this.state.fuel = 0;
+      reactor.powerOutput = 0;
+      reactor.status = 'failed';
+    }
 
     // --- Reactor power output ---
     if (this.state.reactorTemp >= 200) {
@@ -372,13 +418,21 @@ const Ship = {
       baseO2 += 1.5 * this.state.powerRatio * dt;
     }
     for (const room of this.rooms) {
+      if (room.sealed) {
+        // Sealed rooms: slow passive O2 drain only (no generation, no hull leak exchange)
+        room.oxygen = Math.max(0, room.oxygen - 0.1 * dt);
+        continue;
+      }
       let roomO2 = baseO2;
       if (room.hull < 50) {
         roomO2 -= (50 - room.hull) * 0.04 * dt;
       }
       room.oxygen = Math.max(0, Math.min(100, room.oxygen + roomO2));
     }
-    this.state.globalOxygen = this.rooms.reduce((s, r) => s + r.oxygen, 0) / this.rooms.length;
+    const unsealed = this.rooms.filter(r => !r.sealed);
+    this.state.globalOxygen = unsealed.length > 0
+      ? unsealed.reduce((s, r) => s + r.oxygen, 0) / unsealed.length
+      : this.rooms.reduce((s, r) => s + r.oxygen, 0) / this.rooms.length;
 
     // --- Navigation / drift ---
     if (nav.status !== 'operational' || this.state.powerRatio < 0.5) {
@@ -405,6 +459,21 @@ const Ship = {
       this.state.gameOver = true;
       this.state.gameOverReason = 'Reactor failed and life support offline.';
     }
+    if (this.state.fuel <= 0 && this.state.globalOxygen <= 5) {
+      this.state.gameOver = true;
+      this.state.gameOverReason = 'Fuel exhausted. Life support failed.';
+    }
+
+    // --- Auto-promote healthy systems ---
+    // Systems at full health with no active conditions should return to operational
+    for (const sys of this.systems) {
+      if (sys.status !== 'operational' && sys.status !== 'sealed' && sys.status !== 'offline' && sys.status !== 'failed') {
+        const hasCond = this.conditions.some(c => c.system === sys.id);
+        if (!hasCond && sys.health >= 80) {
+          sys.status = 'operational';
+        }
+      }
+    }
 
     // --- Auto-expire stale conditions ---
     // If all systems are operational and a condition has been around for 120s+, remove it
@@ -422,15 +491,16 @@ const Ship = {
       }
     }
 
-    // --- Win condition: all systems stable ---
-    if (!this.state.gameOver && this.state.time > 180) {
+    // --- Win condition: all systems stable (requires Director climax beat, or 15min fallback) ---
+    const climaxReached = Agents.directorState.beatsReached?.climax;
+    if (!this.state.gameOver && this.state.time > 420 && (climaxReached || this.state.time > 900)) {
       const allOk = this.systems.every(s => s.status === 'operational' || s.status === 'sealed');
       const noDamage = this.conditions.filter(c => c.modifiers && c.modifiers.some(m => m.op === 'add_per_second' && m.value > 0 || m.op === 'multiply_per_second' && m.value < 1)).length === 0;
       const stable = this.state.driftSpeed < 0.5 && this.state.globalOxygen > 60 && this.state.reactorTemp < 120;
       if (allOk && noDamage && stable) {
         if (!this._winTimer) this._winTimer = 0;
         this._winTimer += dt;
-        if (this._winTimer > 30) {
+        if (this._winTimer > 60) {
           this.state.gameOver = true;
           this.state.gameWon = true;
           this.state.gameOverReason = 'All systems stabilized. Ship is safe.';
@@ -455,7 +525,14 @@ const Ship = {
     }
     for (const room of this.rooms) {
       room.oxygen = 100; room.hull = 100; room.powered = true;
+      room.sealed = false; room.evidence = [];
     }
+    this.state.scannerContacts = [];
+    this.state.viewportDescription = '';
+    this.state.ariaAvailable = true;
+    this.state.ariaPersonality = '';
+    this.state.rexPersonality = '';
+    this.state.fuel = 100;
     this.state.coolantLevel = 100;
     this.state.totalPower = 100;
     this.state.reactorTemp = 80;
@@ -577,12 +654,25 @@ const Ship = {
           date: '2193-02-14',
           entry: setup.lore_hooks.diary_seed,
         });
-        // Wake-up entry always comes last
-        this.records.captains_diary.push({
-          date: '2193-03-05',
-          entry: `Woke up. Emergency revival. Alarms. Ice still in my eyelashes. Something's wrong with the ship. ARIA's talking but I can't focus yet. Head feels like concrete. Need to move.\n\nMore later. If there is a later.`,
-        });
       }
+    }
+
+    // Initial evidence
+    if (setup.initial_evidence) {
+      for (const ev of setup.initial_evidence) {
+        const room = this.getRoomById(ev.room);
+        if (room) room.evidence.push(ev.description);
+      }
+    }
+
+    // Initial scanner contacts
+    if (setup.scanner_contacts) {
+      this.state.scannerContacts = setup.scanner_contacts;
+    }
+
+    // Viewport description
+    if (setup.viewport_description) {
+      this.state.viewportDescription = setup.viewport_description;
     }
 
     this.state.driftSpeed = 0;
@@ -640,6 +730,22 @@ const Ship = {
       sys.status = 'operational';
       sys.health = Math.min(100, sys.health + 10);
       return `${sys.name} purged and rebooted successfully. Conditions cleared.`;
+    },
+
+    seal_room(roomId) {
+      const room = Ship.getRoomById(roomId);
+      if (!room) return 'Room not found.';
+      if (room.sealed) return `${room.name} is already sealed.`;
+      room.sealed = true;
+      return `${room.name} sealed. Atmosphere isolated — no O2 exchange with other rooms.`;
+    },
+
+    unseal_room(roomId) {
+      const room = Ship.getRoomById(roomId);
+      if (!room) return 'Room not found.';
+      if (!room.sealed) return `${room.name} is not sealed.`;
+      room.sealed = false;
+      return `${room.name} unsealed. Atmosphere reconnected.`;
     },
 
     vent_room(roomId) {

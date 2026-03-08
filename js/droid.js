@@ -233,18 +233,17 @@ const Droid = {
   itemToSystem: { coolant_canister: 'coolant', sealant: 'hull_patch', fuse: 'navigation' },
   systemToItem: { coolant: 'coolant_canister', hull_patch: 'sealant', navigation: 'fuse' },
 
-  // REX proactively finds broken things to fix
+  // REX proactively reports broken things — only auto-repairs in emergencies
   thinkAboutNextTask() {
     if (!this.idle || this.task || this.moving || this.working) return;
-    // Don't auto-repair during startup — let the player orient first
+    // Don't auto-act during startup — let the player orient first
     if (Ship.state.time < this.startupDelay) return;
 
-    // Find systems that need attention (skip ones the player is near or recently repaired)
+    // Find systems that need attention (skip ones the player is near or recently reported)
     const playerNearSys = Ship.getNearbySystem(Game.player.x, Game.player.y);
     const now = Ship.state.time;
     const broken = Ship.systems.filter(s => {
       if (s === playerNearSys) return false;
-      // Don't retry if system is in the same broken state we just left it in
       const prev = this.recentRepairs[s.id];
       if (prev && s.status === prev.status) return false;
       if (s.status !== 'operational' && s.status !== 'sealed') return true;
@@ -254,45 +253,30 @@ const Droid = {
     });
     if (broken.length === 0) return;
 
-    // Priority 1: something I already have the item for
-    for (const sys of broken) {
+    // Emergency auto-repair: only if reactor > 160C, O2 < 40%, or hull < 30%
+    const emergency = Ship.state.reactorTemp > 160 || Ship.state.globalOxygen < 40
+      || Ship.rooms.some(r => r.hull < 30);
+    if (emergency) {
+      const sys = broken[0];
       const neededItem = this.systemToItem[sys.id];
       if (neededItem && this.inventory.find(i => i.id === neededItem)) {
-        Chat.addMessage('droid', `Got the part. Fixing ${sys.name}.`);
+        Chat.addMessage('droid', `Emergency! Fixing ${sys.name} NOW.`);
         this.assignTask('repair', sys.id, sys.room);
-        Agents.logAction(`REX proactively repairing ${sys.name} (has item)`);
+        Agents.logAction(`REX emergency repairing ${sys.name}`);
         return;
       }
     }
 
-    // Priority 2: something I can grab an item for
-    for (const sys of broken) {
-      const neededItem = this.systemToItem[sys.id];
-      if (neededItem) {
-        const item = Ship.items.find(i => i.id === neededItem && !i.collected);
-        if (item) {
-          Chat.addMessage('droid', `${sys.name} needs work. Grabbing ${item.name}.`);
-          this.pendingTask = { type: 'repair', target: sys.id, room: sys.room };
-          this.assignTask('pickup', item.id, item.room);
-          Agents.logAction(`REX proactively going to fix ${sys.name}`);
-          return;
-        }
-      }
-    }
+    // Non-emergency: just report what's broken — wait for player orders
+    const sys = broken[0];
+    const room = Ship.getRoomById(sys.room);
+    // Only report each system once
+    if (!this._reported) this._reported = {};
+    if (this._reported[sys.id] && now - this._reported[sys.id] < 120) return;
+    this._reported[sys.id] = now;
 
-    // Priority 3: jury-rig or generic repair (no item available)
-    for (const sys of broken) {
-      const neededItem = this.systemToItem[sys.id];
-      if (neededItem) {
-        // No item available — jury-rig it
-        Chat.addMessage('droid', `No parts for ${sys.name}. Jury-rigging.`);
-      } else {
-        Chat.addMessage('droid', `${sys.name} looks off. On it.`);
-      }
-      this.assignTask('repair', sys.id, sys.room);
-      Agents.logAction(`REX proactively repairing ${sys.name}`);
-      return;
-    }
+    Chat.addMessage('droid', `Sir, ${sys.name} in ${room?.name} looks ${sys.status}. Orders?`);
+    Agents.logAction(`REX reported ${sys.name} needs attention`);
   },
 
   executeTask(task) {
@@ -422,6 +406,21 @@ const Droid = {
     if (room.oxygen < 85) notes.push(`Air feels thin — O2 at ${room.oxygen.toFixed(0)}%`);
     if (!room.powered) notes.push(`Room is dark — no power`);
 
+    // Room evidence (placed by Director/Systems Engine)
+    if (room.evidence && room.evidence.length > 0) {
+      for (const ev of room.evidence) {
+        notes.push(ev);
+      }
+    }
+
+    // Check for unusual room properties (LLM-created narrative objects)
+    const knownRoomProps = ['id', 'name', 'x', 'y', 'w', 'h', 'color', 'oxygen', 'hull', 'powered', 'sealed', 'evidence'];
+    for (const key of Object.keys(room)) {
+      if (!knownRoomProps.includes(key)) {
+        notes.push(`Unusual finding: ${key} — ${room[key]}`);
+      }
+    }
+
     // Items on floor
     const items = Ship.items.filter(i => i.room === roomId && !i.collected);
     for (const item of items) {
@@ -442,14 +441,16 @@ const Droid = {
     }
   },
 
-  // Derive mood from ship state and activity
+  // Derive mood from actual ship state, not narrative tension
   updateMood() {
-    const tension = Agents.directorState?.tension || 'low';
     if (this.working) { this.mood = 'working'; return; }
-    if (tension === 'critical') { this.mood = 'panicking'; return; }
-    if (tension === 'high') { this.mood = 'nervous'; return; }
-    const allOk = Ship.systems.every(s => s.status === 'operational' || s.status === 'sealed');
-    this.mood = allOk ? 'pleased' : (tension === 'rising' ? 'nervous' : 'nervous');
+    const temp = Ship.state.reactorTemp;
+    const o2 = Ship.state.globalOxygen;
+    const broken = Ship.systems.filter(s => s.status !== 'operational' && s.status !== 'sealed').length;
+    if (temp > 160 || o2 < 40) { this.mood = 'panicking'; return; }
+    if (temp > 120 || o2 < 70 || broken >= 3) { this.mood = 'nervous'; return; }
+    if (broken === 0) { this.mood = 'pleased'; return; }
+    this.mood = 'nervous';
   },
 
   // Get status for agent context

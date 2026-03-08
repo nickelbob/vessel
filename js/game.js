@@ -235,8 +235,16 @@ const Game = {
     }
     const sys = Ship.getNearbySystem(this.player.x, this.player.y);
     const item = Ship.getNearbyItem(this.player.x, this.player.y);
+    // Viewport hint
+    const cargoR = Ship.getRoomById('cargo');
+    const nearViewport = cargoR && this.player.x >= cargoR.x + cargoR.w - 50 && this.player.x <= cargoR.x + cargoR.w
+      && this.player.y >= cargoR.y + cargoR.h - 50 && this.player.y <= cargoR.y + cargoR.h
+      && (Ship.state.viewportDescription || Ship.state.scannerContacts.length > 0);
+
     if (item) {
       prompt.textContent = `[E] Pick up ${item.name}`;
+    } else if (nearViewport) {
+      prompt.textContent = '[E] Viewport';
     } else if (sys) {
       prompt.textContent = `[E] Interact: ${sys.name} (${sys.status})`;
     } else if (this.diaryNotification) {
@@ -278,6 +286,16 @@ const Game = {
       Chat.addMessage('system', `Picked up: ${item.name}`);
       Agents.logAction(`Picked up ${item.name}`);
       return;
+    }
+
+    // Viewport interaction — cargo bay near viewport position
+    const cargoRoom = Ship.getRoomById('cargo');
+    if (cargoRoom && this.player.x >= cargoRoom.x + cargoRoom.w - 50 && this.player.x <= cargoRoom.x + cargoRoom.w
+        && this.player.y >= cargoRoom.y + cargoRoom.h - 50 && this.player.y <= cargoRoom.y + cargoRoom.h) {
+      if (Ship.state.viewportDescription || Ship.state.scannerContacts.length > 0) {
+        Interactions.viewport();
+        return;
+      }
     }
 
     const sys = Ship.getNearbySystem(this.player.x, this.player.y);
@@ -490,6 +508,21 @@ const Game = {
       ctx.fillRect(this.player.x - bw / 2, this.player.y - 20, bw * this.player.health / 100, 4);
     }
 
+    // Viewport marker in cargo bay
+    if (Ship.state.viewportDescription || Ship.state.scannerContacts.length > 0) {
+      const vx = 460, vy = 380;
+      const pulse = Math.sin(Date.now() / 500) * 0.2 + 0.6;
+      ctx.fillStyle = `rgba(100, 180, 255, ${pulse})`;
+      ctx.fillRect(vx - 6, vy - 6, 12, 12);
+      ctx.strokeStyle = '#4af';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(vx - 6, vy - 6, 12, 12);
+      ctx.fillStyle = '#4af';
+      ctx.font = '8px Courier New';
+      ctx.textAlign = 'center';
+      ctx.fillText('VIEWPORT', vx, vy + 16);
+    }
+
     // Power flicker
     if (Ship.state.powerRatio < 0.4 && Math.random() < 0.08) {
       ctx.fillStyle = `rgba(0, 0, 0, ${0.3 + Math.random() * 0.3})`;
@@ -511,61 +544,121 @@ const Game = {
       ctx.fillText('ESC to resume | TAB or / to chat', this.canvas.width / 2, this.canvas.height / 2 + 20);
     }
 
-    // Game over overlay (full canvas, no scaling)
-    if (Ship.state.gameOver) {
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
-      ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-      const cx = this.canvas.width / 2;
-      let y = this.canvas.height / 2 - 80;
+    // Game over — show DOM overlay (only create once)
+    if (Ship.state.gameOver && !this._gameOverShown) {
+      this._gameOverShown = true;
+      // Log game end to server
+      const outcome = Ship.state.gameWon ? 'WON' : 'LOST';
+      fetch('/api/log', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source: 'GAME', message: `${outcome}: ${Ship.state.gameOverReason} (T+${Math.floor(Ship.state.time)}s, cost $${Agents.sessionCost.toFixed(2)})` }),
+      }).catch(() => {});
+      this.showGameOverOverlay();
+    }
+  },
 
-      const won = Ship.state.gameWon;
-      ctx.fillStyle = won ? '#0f0' : '#f00';
-      ctx.font = 'bold 28px Courier New';
-      ctx.textAlign = 'center';
-      ctx.fillText(won ? 'SHIP STABILIZED' : 'SHIP LOST', cx, y);
-      y += 30;
+  showGameOverOverlay() {
+    const won = Ship.state.gameWon;
+    const arc = Agents.directorState.narrativeArc;
+    const mins = Math.floor(Ship.state.time / 60);
+    const secs = Math.floor(Ship.state.time % 60);
+    const cost = Agents.sessionCost;
 
-      ctx.fillStyle = won ? '#8f8' : '#f88';
-      ctx.font = '16px Courier New';
-      ctx.fillText(Ship.state.gameOverReason, cx, y);
-      y += 30;
+    let html = `<div style="color:${won ? '#0f0' : '#f00'};font-size:28px;font-weight:bold;letter-spacing:4px;margin-bottom:12px">${won ? 'SHIP STABILIZED' : 'SHIP LOST'}</div>`;
+    html += `<div style="color:${won ? '#8f8' : '#f88'};font-size:15px;margin-bottom:20px">${Ship.state.gameOverReason}</div>`;
 
-      // Scenario summary from Director arc
-      const arc = Agents.directorState.narrativeArc;
-      const maxW = this.canvas.width - 40;
-      const truncate = (s, len) => s.length > len ? s.slice(0, len - 1) + '...' : s;
-      if (arc) {
-        ctx.fillStyle = '#8cf';
-        ctx.font = 'bold 14px Courier New';
-        ctx.fillText(truncate(`"${arc.title}"`, 60), cx, y);
-        y += 20;
-        ctx.fillStyle = '#6aa';
-        ctx.font = '13px Courier New';
-        ctx.fillText(truncate(`${arc.theme} — ${arc.tone}`, 70), cx, y);
-        y += 18;
-        ctx.fillStyle = '#a86';
-        ctx.fillText(truncate(`Twist: ${arc.twist}`, 80), cx, y);
-        y += 18;
-        if (arc.aria_secret) {
-          ctx.fillStyle = '#a6a';
-          ctx.fillText(truncate(`ARIA's secret: ${arc.aria_secret}`, 80), cx, y);
-          y += 18;
+    if (arc) {
+      html += `<div style="color:#8cf;font-size:18px;font-weight:bold;margin-bottom:4px">"${arc.title}"</div>`;
+      html += `<div style="color:#6aa;font-size:13px;margin-bottom:14px;font-style:italic">${arc.theme}</div>`;
+
+      // --- Narrative recap: key events timeline ---
+      const events = Agents.directorState.eventLog || [];
+      if (events.length > 0) {
+        html += `<div style="color:#aaa;font-size:12px;font-weight:bold;margin-bottom:6px;text-transform:uppercase;letter-spacing:2px">What happened</div>`;
+        html += `<div style="margin-bottom:14px;border-left:2px solid #444;padding-left:10px">`;
+        for (const evt of events) {
+          const m = Math.floor(evt.time / 60);
+          const s = evt.time % 60;
+          const beatTag = evt.beat ? `<span style="color:#c8a050;font-size:10px;text-transform:uppercase"> [${evt.beat.replace(/_/g, ' ')}]</span>` : '';
+          html += `<div style="color:#999;font-size:12px;margin-bottom:4px"><span style="color:#666">T+${m}:${s.toString().padStart(2,'0')}</span> ${evt.description}${beatTag}</div>`;
+        }
+        html += `</div>`;
+      }
+
+      // --- ARIA's secret ---
+      if (arc.aria_secret) {
+        const secretRevealed = Agents.directorState.beatsReached?.climax;
+        html += `<div style="color:#a6a;font-size:13px;margin-bottom:12px;padding:8px;border:1px solid #a6a33;background:#a6a11">`;
+        html += `<b>${secretRevealed ? 'ARIA\'s confession' : 'What ARIA was hiding'}:</b> ${arc.aria_secret}`;
+        if (!secretRevealed) {
+          html += `<div style="color:#866;font-size:11px;margin-top:4px;font-style:italic">You never uncovered the full truth.</div>`;
+        }
+        html += `</div>`;
+      }
+
+      // --- Diary entries ---
+      const diary = Ship.records.captains_diary;
+      if (diary && diary.length > 1) {
+        html += `<div style="color:#aaa;font-size:12px;font-weight:bold;margin-bottom:6px;text-transform:uppercase;letter-spacing:2px">Captain's log</div>`;
+        html += `<div style="margin-bottom:14px">`;
+        // Show entries written during the game (skip the pre-cryo ones from lore.js)
+        const gameEntries = diary.slice(-3); // last 3 entries
+        for (const entry of gameEntries) {
+          html += `<div style="color:#c8a050;font-size:11px;margin-bottom:6px;font-style:italic;border-left:2px solid #c8a05044;padding-left:8px">"${entry.entry}"</div>`;
+        }
+        html += `</div>`;
+      }
+
+      // --- Three-act progress ---
+      const beats = Agents.directorState.beatsReached || {};
+      const allBeats = ['point_of_no_return', 'midpoint_reversal', 'dark_moment', 'climax', 'denouement'];
+      html += `<div style="color:#aaa;font-size:12px;font-weight:bold;margin-bottom:6px;text-transform:uppercase;letter-spacing:2px">Narrative arc</div>`;
+      html += `<div style="display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap">`;
+      for (const b of allBeats) {
+        const reached = beats[b];
+        const label = b.replace(/_/g, ' ');
+        if (reached) {
+          const bm = Math.floor(reached / 60);
+          const bs = reached % 60;
+          html += `<span style="color:#0f0;font-size:11px;padding:2px 6px;border:1px solid #0f044;background:#0f011">${label} (${bm}:${bs.toString().padStart(2,'0')})</span>`;
+        } else {
+          html += `<span style="color:#666;font-size:11px;padding:2px 6px;border:1px solid #33333366;text-decoration:line-through">${label}</span>`;
         }
       }
-      y += 8;
+      html += `</div>`;
 
-      ctx.fillStyle = '#888';
-      ctx.font = '13px Courier New';
-      const mins = Math.floor(Ship.state.time / 60);
-      const secs = Math.floor(Ship.state.time % 60);
-      ctx.fillText(`Survived: ${mins}m ${secs}s`, cx, y);
-      y += 20;
+      // --- Director's planned arc ---
+      if (arc.acts) {
+        html += `<div style="color:#aaa;font-size:12px;font-weight:bold;margin-bottom:6px;text-transform:uppercase;letter-spacing:2px">Director's plan</div>`;
+        html += `<div style="margin-bottom:12px">`;
+        const actLabels = { act1_setup: 'Act 1 — Setup', act2_confrontation: 'Act 2 — Confrontation', act3_resolution: 'Act 3 — Resolution' };
+        for (const [key, label] of Object.entries(actLabels)) {
+          const act = arc.acts[key];
+          if (act) {
+            html += `<div style="color:#8cf;font-size:11px;font-weight:bold;margin-bottom:2px">${label}</div>`;
+            html += `<div style="color:#888;font-size:11px;margin-bottom:6px;padding-left:8px">${act.description || ''}</div>`;
+          }
+        }
+        html += `</div>`;
+      }
 
-      // Cost
-      const cost = Agents.sessionCost;
-      ctx.fillStyle = '#6c6';
-      ctx.fillText(`API cost: $${cost.toFixed(4)}`, cx, y);
+      // Credit the plot line inspiration
+      const plots = Agents.directorState.plotChoices;
+      if (plots && plots.length > 0) {
+        const inspirations = plots.map(p => p.title).join(' / ');
+        html += `<div style="color:#666;font-size:11px;margin-top:8px;font-style:italic">Plot seeds: ${inspirations}</div>`;
+      }
+      html += `<div style="color:#555;font-size:10px;margin-top:4px">Narrative inspired by Lem, Watts, Butler, Dick, VanderMeer, Clarke, Strugatsky, Heinlein, Leckie, Chiang & others</div>`;
     }
+
+    html += `<div style="color:#888;font-size:13px;margin-top:16px">Survived: ${mins}m ${secs}s</div>`;
+    html += `<div style="color:#6c6;font-size:13px">API cost: $${cost.toFixed(4)}</div>`;
+
+    const overlay = document.createElement('div');
+    overlay.id = 'gameover-overlay';
+    overlay.innerHTML = `<div id="gameover-box">${html}</div>`;
+    document.body.appendChild(overlay);
   }
 };
 

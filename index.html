@@ -233,6 +233,19 @@
       0%, 100% { box-shadow: 0 0 5px rgba(0, 255, 0, 0.2); }
       50% { box-shadow: 0 0 20px rgba(0, 255, 0, 0.5); }
     }
+    /* Game over overlay */
+    #gameover-overlay {
+      position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+      background: rgba(0, 0, 0, 0.9); z-index: 200;
+      display: flex; justify-content: center; align-items: center;
+    }
+    #gameover-box {
+      max-width: 620px; max-height: 85vh; overflow-y: auto;
+      padding: 30px 35px; text-align: center;
+      font-family: 'Courier New', monospace; line-height: 1.6;
+    }
+    #gameover-box div { text-align: left; }
+    #gameover-box div:first-child, #gameover-box div:nth-child(2) { text-align: center; }
   </style>
 </head>
 <body>
@@ -294,6 +307,7 @@
   <script src="js/ship.js"></script>
   <script src="js/droid.js"></script>
   <script src="js/panels.js"></script>
+  <script src="js/plotlines.js"></script>
   <script src="js/prompts.js"></script>
   <script src="js/agents.js"></script>
   <script src="js/chat.js"></script>

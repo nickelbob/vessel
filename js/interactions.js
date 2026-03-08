@@ -336,6 +336,19 @@ const Interactions = {
       }
       html += `<div style="margin-top:4px"><button class="inspect-action" id="nav-purge-btn">⟳ Purge System</button></div>`;
     }
+    // Scanner contacts
+    if (Ship.state.scannerContacts.length > 0) {
+      html += '<div style="margin-top:6px;border-top:1px solid #333;padding-top:4px">';
+      html += '<div class="inspect-row" style="color:#666">Scanner contacts:</div>';
+      for (const c of Ship.state.scannerContacts) {
+        html += `<div class="inspect-row"><span class="inspect-warn">${c.id}:</span> ${c.description}`;
+        if (c.bearing) html += ` (bearing ${c.bearing})`;
+        if (c.distance) html += ` — ${c.distance}`;
+        html += '</div>';
+      }
+      html += '</div>';
+    }
+
     // Recent nav log
     const recent = Ship.records.navigation_log.slice(-2);
     html += '<div style="margin-top:6px;border-top:1px solid #333;padding-top:4px">';
@@ -765,6 +778,37 @@ const Interactions = {
       });
     }
     Agents.logAction('Inspected O2 Generator');
+    return true;
+  },
+
+  // Viewport — cargo bay window to the outside
+  viewport() {
+    const desc = Ship.state.viewportDescription || 'Stars drift slowly past. Nothing unusual on visual.';
+    let html = `<div class="inspect-row" style="color:#8cf;font-style:italic;margin-bottom:8px">${desc}</div>`;
+
+    // Scanner contacts summary
+    if (Ship.state.scannerContacts.length > 0) {
+      html += '<div style="margin-top:6px;border-top:1px solid #333;padding-top:4px">';
+      html += '<div class="inspect-row" style="color:#666">Scanner overlay:</div>';
+      for (const c of Ship.state.scannerContacts) {
+        html += `<div class="inspect-row"><span class="inspect-warn">${c.id}:</span> ${c.description}`;
+        if (c.distance) html += ` (${c.distance})`;
+        html += '</div>';
+      }
+      html += '</div>';
+    }
+
+    html += `<div style="margin-top:8px"><button class="inspect-action" id="viewport-observe-btn">Look carefully</button></div>`;
+    InspectModal.open('VIEWPORT', html, { x: 470, y: 370 });
+
+    const observeBtn = document.getElementById('viewport-observe-btn');
+    if (observeBtn) {
+      observeBtn.addEventListener('click', () => {
+        Chat.addMessage('system', desc);
+        Agents.logAction('Looked out viewport');
+        InspectModal.close();
+      });
+    }
     return true;
   },
 

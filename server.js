@@ -33,9 +33,6 @@ const DIRECTOR_ARC_SCHEMA = {
   properties: {
     title: { type: 'string' },
     theme: { type: 'string' },
-    tone: { type: 'string' },
-    twist: { type: 'string' },
-    win_condition: { type: 'string' },
     aria_secret: { type: 'string' },
     setup: {
       type: 'object',
@@ -110,26 +107,83 @@ const DIRECTOR_ARC_SCHEMA = {
           required: ['nav_entry', 'comms_entry', 'diary_seed'],
           additionalProperties: false,
         },
+        initial_evidence: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              room: { type: 'string' },
+              description: { type: 'string' },
+            },
+            required: ['room', 'description'],
+            additionalProperties: false,
+          },
+        },
+        scanner_contacts: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              description: { type: 'string' },
+              bearing: { type: 'string' },
+              distance: { type: 'string' },
+            },
+            required: ['id', 'description'],
+            additionalProperties: false,
+          },
+        },
+        viewport_description: { type: 'string' },
       },
       required: ['initial_damage', 'item_placement', 'initial_conditions', 'lore_hooks'],
       additionalProperties: false,
     },
     acts: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          name: { type: 'string' },
-          time_range: { type: 'string' },
-          tension: { type: 'string' },
-          description: { type: 'string' },
+      type: 'object',
+      properties: {
+        act1_setup: {
+          type: 'object',
+          properties: {
+            time_range: { type: 'string' },
+            tension: { type: 'string' },
+            inciting_incident: { type: 'string' },
+            point_of_no_return: { type: 'string' },
+            description: { type: 'string' },
+          },
+          required: ['time_range', 'tension', 'inciting_incident', 'point_of_no_return', 'description'],
+          additionalProperties: false,
         },
-        required: ['name', 'time_range', 'tension', 'description'],
-        additionalProperties: false,
+        act2_confrontation: {
+          type: 'object',
+          properties: {
+            time_range: { type: 'string' },
+            tension: { type: 'string' },
+            midpoint_reversal: { type: 'string' },
+            try_fail_cycles: { type: 'array', items: { type: 'string' } },
+            dark_moment: { type: 'string' },
+            description: { type: 'string' },
+          },
+          required: ['time_range', 'tension', 'midpoint_reversal', 'try_fail_cycles', 'dark_moment', 'description'],
+          additionalProperties: false,
+        },
+        act3_resolution: {
+          type: 'object',
+          properties: {
+            time_range: { type: 'string' },
+            tension: { type: 'string' },
+            climax: { type: 'string' },
+            denouement: { type: 'string' },
+            description: { type: 'string' },
+          },
+          required: ['time_range', 'tension', 'climax', 'denouement', 'description'],
+          additionalProperties: false,
+        },
       },
+      required: ['act1_setup', 'act2_confrontation', 'act3_resolution'],
+      additionalProperties: false,
     },
   },
-  required: ['title', 'theme', 'tone', 'twist', 'win_condition', 'aria_secret', 'setup', 'acts'],
+  required: ['title', 'theme', 'aria_secret', 'setup', 'acts'],
   additionalProperties: false,
 };
 
@@ -147,6 +201,7 @@ const DIRECTOR_TICK_SCHEMA = {
           severity: { type: 'number' },
           description: { type: 'string' },
           delay_seconds: { type: 'number' },
+          beat: { type: ['string', 'null'] },
         },
         required: ['type', 'target', 'severity', 'description', 'delay_seconds'],
         additionalProperties: false,
@@ -217,6 +272,18 @@ const SYSTEMS_SCHEMA = {
           duration: { type: 'number' },
         },
         required: ['target', 'value', 'duration'],
+        additionalProperties: false,
+      },
+    },
+    evidence: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          room: { type: 'string' },
+          description: { type: 'string' },
+        },
+        required: ['room', 'description'],
         additionalProperties: false,
       },
     },
@@ -428,6 +495,7 @@ app.post('/api/tts', async (req, res) => {
         voice_settings: character === 'ai'
           ? { stability: 0.7, similarity_boost: 0.8, style: 0.2 }
           : { stability: 0.85, similarity_boost: 0.9, style: 0.1 },  // REX: high stability = more uniform/robotic
+        speed: character === 'ai' ? 1.2 : 1.25,
       }),
     });
 
@@ -447,6 +515,13 @@ app.post('/api/tts', async (req, res) => {
     log('tts', 'ERROR', err.message);
     res.status(500).json({ error: err.message });
   }
+});
+
+// Player message logging — so game logs include what the player said
+app.post('/api/log', (req, res) => {
+  const { source, message } = req.body;
+  log(source || 'player', 'MESSAGE', message || '');
+  res.json({ ok: true });
 });
 
 app.post('/api/reset', (req, res) => {

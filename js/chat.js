@@ -89,8 +89,8 @@ const Chat = {
     beginBtn.style.cssText = 'display:block;margin:20px auto 0;padding:10px 30px;background:none;border:1px solid #c8a050;color:#c8a050;font-family:Courier New,monospace;font-size:14px;letter-spacing:2px;cursor:pointer;text-transform:uppercase;';
     diaryEl.appendChild(beginBtn);
 
-    // Scroll to bottom so player sees the latest entries
-    diaryEl.scrollTop = diaryEl.scrollHeight;
+    // Scroll to top — player reads from beginning
+    diaryEl.scrollTop = 0;
 
     // Wait for user to click Begin (provides gesture for audio)
     await new Promise(resolve => {
@@ -166,6 +166,13 @@ const Chat = {
     this.isProcessing = true;
     Agents.logAction(`Said: "${text}"`);
 
+    // Log player message to server so it appears in game logs
+    fetch('/api/log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source: 'PLAYER', message: text }),
+    }).catch(() => {});
+
     const mentionsRex = /\brex\b/i.test(text);
 
     try {
@@ -175,7 +182,9 @@ const Chat = {
         const rexResponse = await Agents.callRex(text);
         removeRexThinking();
         if (rexResponse) {
-          Agents.parseDroidActions(rexResponse);
+          Agents.parseDroidActions(rexResponse, true);
+          // Suppress auto-think so REX follows player's order, not auto-detect
+          Droid.lastThink = -10;
           this.addMessage('droid', rexResponse);
         } else {
           this.addMessage('droid', 'Oh dear, I seem to be having communication difficulties, sir.');
@@ -254,6 +263,10 @@ const Chat = {
       result = Ship.actions.purge_system(params.system || args.trim());
     } else if (action === 'vent_room') {
       result = Ship.actions.vent_room(params.room || args.trim());
+    } else if (action === 'seal_room') {
+      result = Ship.actions.seal_room(params.room || args.trim());
+    } else if (action === 'unseal_room') {
+      result = Ship.actions.unseal_room(params.room || args.trim());
     }
     if (result) {
       this.addMessage('system', result);
