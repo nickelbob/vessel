@@ -191,7 +191,7 @@ const Game = {
   updateHUD() {
     const o2 = Ship.state.globalOxygen;
     const pwr = Ship.state.totalPower;
-    const hull = Math.min(...Ship.rooms.map(r => r.hull));
+    const hull = Math.max(0, Math.min(...Ship.rooms.map(r => r.hull)));
 
     const setBar = (id, val, colors) => {
       const el = document.getElementById(id);

@@ -322,6 +322,16 @@ const Agents = {
     context += `Recent Comms: ${Ship.records.comms_log.slice(-2).map(l => `[${l.date}] ${l.from}: ${l.message}`).join(' | ')}\n`;
     context += `Last Maintenance: ${Ship.records.maintenance_log.slice(-1).map(l => `[${l.date}] ${l.entry}`).join('')}\n`;
 
+    // Item locations (so ARIA knows where repair items are)
+    const floorItems = Ship.items.filter(i => !i.pickedUp);
+    if (floorItems.length > 0) {
+      context += `\n--- REPAIR ITEMS ---\n`;
+      for (const item of floorItems) {
+        const room = Ship.getRoomById(item.room);
+        context += `${item.name} (${item.id}): ${room ? room.name : item.room}\n`;
+      }
+    }
+
     context += `\nCaptain location: ${playerRoom ? playerRoom.name : 'Corridor'}`;
     if (nearbySystem) context += `\nCaptain is near: ${nearbySystem.name} (sensors show: ${nearbySystem.status})`;
     if (nearbyItem) context += `\nNearby item: ${nearbyItem.name}`;
@@ -851,7 +861,7 @@ const Agents = {
     context += `Time since waking: ${Math.floor(Ship.state.time)}s\n`;
     context += `\nWrite a diary entry about this moment.`;
 
-    const response = await this.callAgent('aria', Prompts.diaryWriter, context, 200);
+    const response = await this.callAgent('diary', Prompts.diaryWriter, context, 200, 'diary');
     if (response) {
       Ship.records.captains_diary.push({
         date: '2193-03-05',

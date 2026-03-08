@@ -341,9 +341,12 @@ const Ship = {
     // Clear expired conditions/overrides
     this.clearExpired();
 
-    // Clamp system health to valid range
+    // Clamp system health and room hull to valid range
     for (const sys of this.systems) {
       sys.health = Math.max(0, Math.min(100, sys.health));
+    }
+    for (const room of this.rooms) {
+      room.hull = Math.max(0, Math.min(100, room.hull));
     }
 
     const reactor = this.getSystemById('reactor');
