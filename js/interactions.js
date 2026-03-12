@@ -51,17 +51,83 @@ const InspectModal = {
   },
 };
 
+// Shared diagnostics helper — 2s scanning animation, then reveals true vs sensor values
+function runDiagnostics(systemId, diagBtn) {
+  diagBtn.disabled = true;
+  const sys = Ship.getSystemById(systemId);
+  const sysName = sys ? sys.name : systemId;
+
+  // Create scanning display container
+  const container = document.createElement('div');
+  container.id = 'diag-results';
+  container.innerHTML = '<div class="diag-scanning">SCANNING...</div>';
+  diagBtn.parentNode.insertBefore(container, diagBtn.nextSibling);
+
+  // Animate dots
+  let dots = 0;
+  const dotInterval = setInterval(() => {
+    dots = (dots + 1) % 4;
+    const el = container.querySelector('.diag-scanning');
+    if (el) el.textContent = 'SCANNING' + '.'.repeat(dots);
+  }, 400);
+
+  setTimeout(() => {
+    clearInterval(dotInterval);
+    const diag = Ship.getDiagnostics(systemId);
+    const mismatches = diag.readings.filter(r => r.mismatch);
+
+    let html = '';
+    if (mismatches.length > 0) {
+      for (const r of mismatches) {
+        const sensorVal = typeof r.sensor === 'number' ? r.sensor.toFixed(1) : String(r.sensor);
+        const actualVal = typeof r.actual === 'number' ? r.actual.toFixed(1) : String(r.actual);
+        html += `<div class="diag-mismatch">⚠ SENSOR MISMATCH: ${r.label} — Sensors read ${sensorVal}${r.unit}, actual is ${actualVal}${r.unit}</div>`;
+      }
+    } else {
+      html += `<div class="diag-ok">✓ All readings verified. No anomalies.</div>`;
+    }
+
+    // Also show conditions found
+    if (diag.conditions.length > 0) {
+      for (const c of diag.conditions) {
+        html += `<div style="color:#f80;margin-top:2px">⚠ ${c.description}</div>`;
+      }
+    }
+
+    container.innerHTML = html;
+
+    // Log to chat and agents
+    const summary = mismatches.length > 0
+      ? `found ${mismatches.length} discrepanc${mismatches.length === 1 ? 'y' : 'ies'}`
+      : 'all nominal';
+    Chat.addMessage('system', `${sysName} diagnostics: ${summary}.${mismatches.length > 0 ? ' ' + mismatches.map(r => {
+      const sv = typeof r.sensor === 'number' ? r.sensor.toFixed(1) : String(r.sensor);
+      const av = typeof r.actual === 'number' ? r.actual.toFixed(1) : String(r.actual);
+      return `${r.label}: sensors=${sv}${r.unit}, actual=${av}${r.unit}`;
+    }).join('; ') : ''}`);
+    Agents.logAction(`Ran diagnostics on ${sysName} — ${summary}`);
+  }, 2000);
+}
+
+// Helper: get a sensor-overridden numeric value for display in inspect modals
+function sv(key, actual) {
+  const v = Ship.getSensorValue(key, actual);
+  return typeof v === 'number' ? v : Number(v) || 0;
+}
+
 // System interaction handlers — called when player presses E near a system
 // Each handler receives (sys, player) and returns true if it handled the interaction
 
 const Interactions = {
   coolant(sys, player) {
-    const lvl = Ship.state.coolantLevel;
+    const lvl = sv('state.coolantLevel', Ship.state.coolantLevel);
+    const leaking = Ship.getSensorValue('system.coolant.leaking', sys.leaking);
+    const leakRate = sv('system.coolant.leakRate', sys.leakRate);
     const cls = lvl > 60 ? 'inspect-ok' : lvl > 30 ? 'inspect-warn' : 'inspect-danger';
     const hasPower = Ship.state.powerRatio > 0.3;
     let html = InspectModal.row('Status', sys.status, InspectModal.statusClass(sys.status));
     html += InspectModal.row('Coolant Level', lvl.toFixed(0) + '%', cls);
-    html += InspectModal.row('Leak', sys.leaking ? `YES (${sys.leakRate.toFixed(1)}/s)` : 'None', sys.leaking ? 'inspect-danger' : 'inspect-ok');
+    html += InspectModal.row('Leak', leaking ? `YES (${leakRate.toFixed(1)}/s)` : 'None', leaking ? 'inspect-danger' : 'inspect-ok');
     // Recovery status
     if (!sys.leaking && sys.status === 'operational' && hasPower) {
       html += InspectModal.row('Pump', lvl < 100 ? 'REPLENISHING' : 'NOMINAL', 'inspect-ok');
@@ -152,26 +218,14 @@ const Interactions = {
     }
     const diagBtn = document.getElementById('coolant-diag-btn');
     if (diagBtn) {
-      diagBtn.addEventListener('click', () => {
-        const issues = [];
-        if (sys.status !== 'operational') issues.push(`Pump ${sys.status}`);
-        if (sys.leaking) issues.push(`Leak: ${sys.leakRate.toFixed(1)}/s`);
-        if (lvl < 50) issues.push(`Coolant low: ${lvl.toFixed(0)}%`);
-        if (!hasPower) issues.push('Insufficient power');
-        if (coolConds.length > 0) issues.push(coolConds.map(c => c.description).join('; '));
-        Chat.addMessage('system', issues.length === 0
-          ? 'Coolant diagnostics: All nominal.'
-          : `Coolant diagnostics: ${issues.join('. ')}.`);
-        Agents.logAction('Ran coolant diagnostics');
-        InspectModal.close();
-      });
+      diagBtn.addEventListener('click', () => runDiagnostics('coolant', diagBtn));
     }
     return true;
   },
 
   hull_patch(sys, player) {
     const cargo = Ship.getRoomById('cargo');
-    const hullPct = cargo.hull;
+    const hullPct = sv('room.cargo.hull', cargo.hull);
     const cls = hullPct > 80 ? 'inspect-ok' : hullPct > 50 ? 'inspect-warn' : 'inspect-danger';
     let html = InspectModal.row('Status', sys.status, InspectModal.statusClass(sys.status));
     html += InspectModal.row('Hull Integrity', hullPct.toFixed(0) + '%', cls);
@@ -244,18 +298,7 @@ const Interactions = {
     }
     const diagBtn = document.getElementById('hull-diag-btn');
     if (diagBtn) {
-      diagBtn.addEventListener('click', () => {
-        const issues = [];
-        if (sys.status !== 'operational') issues.push(`Hull panel ${sys.status}`);
-        if (cargo.hull < 100) issues.push(`Integrity: ${cargo.hull.toFixed(0)}%`);
-        if (cargo.hull < 50) issues.push('Atmospheric leak active');
-        if (hullConds.length > 0) issues.push(hullConds.map(c => c.description).join('; '));
-        Chat.addMessage('system', issues.length === 0
-          ? 'Hull diagnostics: No breaches detected. Integrity nominal.'
-          : `Hull diagnostics: ${issues.join('. ')}.`);
-        Agents.logAction('Ran hull diagnostics');
-        InspectModal.close();
-      });
+      diagBtn.addEventListener('click', () => runDiagnostics('hull_patch', diagBtn));
     }
     return true;
   },
@@ -276,14 +319,17 @@ const Interactions = {
     }
     // Inspect — nav computer with course correction
     const m = Ship.records.mission;
-    const drifting = Ship.state.driftSpeed > 0.1;
+    const driftSpeed = sv('state.driftSpeed', Ship.state.driftSpeed);
+    const driftDist = sv('state.driftDistance', Ship.state.driftDistance);
+    const navHealth = sv('system.navigation.health', sys.health);
+    const drifting = driftSpeed > 0.1;
     let html = InspectModal.row('Status', sys.status, InspectModal.statusClass(sys.status));
-    html += InspectModal.row('Health', sys.health + '%', sys.health > 70 ? 'inspect-ok' : 'inspect-warn');
+    html += InspectModal.row('Health', navHealth.toFixed(0) + '%', navHealth > 70 ? 'inspect-ok' : 'inspect-warn');
     html += InspectModal.row('Route', `${m.origin} → ${m.destination}`);
     if (drifting) {
-      html += InspectModal.row('Drift', `${Ship.state.driftDistance.toFixed(0)}m at ${Ship.state.driftSpeed.toFixed(1)}m/s`, 'inspect-danger');
+      html += InspectModal.row('Drift', `${driftDist.toFixed(0)}m at ${driftSpeed.toFixed(1)}m/s`, 'inspect-danger');
     } else {
-      html += InspectModal.row('Drift', `Stable — ${Ship.state.driftDistance.toFixed(0)}m clearance`, 'inspect-ok');
+      html += InspectModal.row('Drift', `Stable — ${driftDist.toFixed(0)}m clearance`, 'inspect-ok');
     }
     // Auto-correction status
     if (sys.status === 'operational' && Ship.state.powerRatio >= 0.5) {
@@ -396,20 +442,7 @@ const Interactions = {
     }
     const diagBtn = document.getElementById('nav-diag-btn');
     if (diagBtn) {
-      diagBtn.addEventListener('click', () => {
-        const issues = [];
-        if (sys.status !== 'operational') issues.push(`Navigation ${sys.status} — health ${sys.health}%`);
-        if (Ship.state.driftSpeed > 0.1) issues.push(`Drift detected: ${Ship.state.driftSpeed.toFixed(1)}m/s`);
-        const navConds = Ship.conditions.filter(c => c.system === 'navigation');
-        for (const c of navConds) issues.push(c.description);
-        if (issues.length === 0) {
-          Chat.addMessage('system', 'Navigation diagnostics: All systems nominal. No anomalies detected.');
-        } else {
-          Chat.addMessage('system', `Navigation diagnostics: ${issues.join('. ')}.`);
-        }
-        Agents.logAction('Ran navigation diagnostics');
-        InspectModal.close();
-      });
+      diagBtn.addEventListener('click', () => runDiagnostics('navigation', diagBtn));
     }
     const restartBtn = document.getElementById('nav-restart-btn');
     if (restartBtn) {
@@ -535,19 +568,7 @@ const Interactions = {
     }
     const diagBtn = document.getElementById('comms-diag-btn');
     if (diagBtn) {
-      diagBtn.addEventListener('click', () => {
-        const issues = [];
-        if (!isOperational) issues.push(`Array ${sys.status}`);
-        if (!hasPower) issues.push('Insufficient power');
-        if (commsConds.length > 0) issues.push(commsConds.map(c => c.description).join('; '));
-        if (issues.length === 0) {
-          Chat.addMessage('system', 'Comms diagnostics: All systems nominal.');
-        } else {
-          Chat.addMessage('system', `Comms diagnostics: ${issues.join('. ')}.`);
-        }
-        Agents.logAction('Ran comms diagnostics');
-        InspectModal.close();
-      });
+      diagBtn.addEventListener('click', () => runDiagnostics('comms', diagBtn));
     }
     Agents.logAction('Checked comms array');
     return true;
@@ -619,29 +640,21 @@ const Interactions = {
     }
     const diagBtn = document.getElementById('med-diag-btn');
     if (diagBtn) {
-      diagBtn.addEventListener('click', () => {
-        const issues = [];
-        if (sys.status !== 'operational') issues.push(`Station ${sys.status}`);
-        if (!hasPower) issues.push('Insufficient power');
-        if (medConds.length > 0) issues.push(medConds.map(c => c.description).join('; '));
-        Chat.addMessage('system', issues.length === 0
-          ? 'Med station diagnostics: All systems nominal. Ready for treatment.'
-          : `Med station diagnostics: ${issues.join('. ')}.`);
-        Agents.logAction('Ran med diagnostics');
-        InspectModal.close();
-      });
+      diagBtn.addEventListener('click', () => runDiagnostics('medbay_station', diagBtn));
     }
     return true;
   },
 
   reactor(sys) {
-    const temp = Ship.state.reactorTemp;
+    const temp = sv('state.reactorTemp', Ship.state.reactorTemp);
+    const output = sv('system.reactor.powerOutput', sys.powerOutput);
+    const coolant = sv('state.coolantLevel', Ship.state.coolantLevel);
     const tempCls = temp > 160 ? 'inspect-danger' : temp > 120 ? 'inspect-warn' : 'inspect-ok';
     let html = InspectModal.row('Status', sys.status, InspectModal.statusClass(sys.status));
     html += InspectModal.row('Health', sys.health + '%');
     html += InspectModal.row('Temperature', temp.toFixed(0) + '°C', tempCls);
-    html += InspectModal.row('Output', sys.powerOutput.toFixed(0) + '%');
-    html += InspectModal.row('Coolant', Ship.state.coolantLevel.toFixed(0) + '%', Ship.state.coolantLevel > 50 ? 'inspect-ok' : 'inspect-warn');
+    html += InspectModal.row('Output', output.toFixed(0) + '%');
+    html += InspectModal.row('Coolant', coolant.toFixed(0) + '%', coolant > 50 ? 'inspect-ok' : 'inspect-warn');
     // Active conditions on reactor
     const reactorConds = Ship.conditions.filter(c => c.system === 'reactor' || c.system === 'coolant');
     if (reactorConds.length > 0) {
@@ -690,26 +703,14 @@ const Interactions = {
     }
     const diagBtn = document.getElementById('reactor-diag-btn');
     if (diagBtn) {
-      diagBtn.addEventListener('click', () => {
-        const issues = [];
-        if (sys.status !== 'operational') issues.push(`Reactor ${sys.status}`);
-        if (temp > 160) issues.push(`Temperature critical: ${temp.toFixed(0)}°C`);
-        else if (temp > 120) issues.push(`Temperature elevated: ${temp.toFixed(0)}°C`);
-        if (Ship.state.coolantLevel < 50) issues.push(`Coolant low: ${Ship.state.coolantLevel.toFixed(0)}%`);
-        if (reactorConds.length > 0) issues.push(reactorConds.map(c => c.description).join('; '));
-        Chat.addMessage('system', issues.length === 0
-          ? 'Reactor diagnostics: All systems nominal.'
-          : `Reactor diagnostics: ${issues.join('. ')}.`);
-        Agents.logAction('Ran reactor diagnostics');
-        InspectModal.close();
-      });
+      diagBtn.addEventListener('click', () => runDiagnostics('reactor', diagBtn));
     }
     Agents.logAction('Inspected Reactor');
     return true;
   },
 
   o2gen(sys) {
-    const o2 = Ship.state.globalOxygen;
+    const o2 = sv('state.globalOxygen', Ship.state.globalOxygen);
     const o2Cls = o2 > 70 ? 'inspect-ok' : o2 > 40 ? 'inspect-warn' : 'inspect-danger';
     const hasPower = Ship.state.powerRatio > 0.3;
     let html = InspectModal.row('Status', sys.status, InspectModal.statusClass(sys.status));
@@ -763,19 +764,7 @@ const Interactions = {
     }
     const diagBtn = document.getElementById('o2-diag-btn');
     if (diagBtn) {
-      diagBtn.addEventListener('click', () => {
-        const issues = [];
-        if (sys.status !== 'operational') issues.push(`Generator ${sys.status}`);
-        if (!hasPower) issues.push('Insufficient power');
-        if (o2 < 40) issues.push(`O2 critical: ${o2.toFixed(0)}%`);
-        else if (o2 < 70) issues.push(`O2 low: ${o2.toFixed(0)}%`);
-        if (conds.length > 0) issues.push(conds.map(c => c.description).join('; '));
-        Chat.addMessage('system', issues.length === 0
-          ? 'O2 generator diagnostics: All systems nominal.'
-          : `O2 generator diagnostics: ${issues.join('. ')}.`);
-        Agents.logAction('Ran O2 diagnostics');
-        InspectModal.close();
-      });
+      diagBtn.addEventListener('click', () => runDiagnostics('o2gen', diagBtn));
     }
     Agents.logAction('Inspected O2 Generator');
     return true;
@@ -860,17 +849,7 @@ const Interactions = {
     }
     const diagBtn = document.getElementById('scrub-diag-btn');
     if (diagBtn) {
-      diagBtn.addEventListener('click', () => {
-        const issues = [];
-        if (sys.status !== 'operational') issues.push(`Scrubbers ${sys.status}`);
-        if (!hasPower) issues.push('Insufficient power');
-        if (conds.length > 0) issues.push(conds.map(c => c.description).join('; '));
-        Chat.addMessage('system', issues.length === 0
-          ? 'Scrubber diagnostics: All systems nominal.'
-          : `Scrubber diagnostics: ${issues.join('. ')}.`);
-        Agents.logAction('Ran scrubber diagnostics');
-        InspectModal.close();
-      });
+      diagBtn.addEventListener('click', () => runDiagnostics('scrubbers', diagBtn));
     }
     Agents.logAction('Inspected CO2 Scrubbers');
     return true;

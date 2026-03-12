@@ -147,14 +147,16 @@ const Ship = {
     // Remove existing condition with same ID
     this.conditions = this.conditions.filter(c => c.id !== condition.id);
 
-    // Deduplicate: replace ANY condition with overlapping modifier targets+ops (regardless of system field)
-    if (condition.modifiers) {
+    // Deduplicate: replace conditions on the SAME SYSTEM with overlapping modifier targets+ops
+    // Different systems can coexist even if they target the same property (e.g., two conditions both heating reactorTemp)
+    if (condition.modifiers && condition.system) {
       const newTargets = new Set(condition.modifiers.map(m => `${m.target}:${m.op}`));
       this.conditions = this.conditions.filter(c => {
         if (!c.modifiers) return true;
+        if (c.system !== condition.system) return true; // different systems can coexist
         const overlap = c.modifiers.some(m => newTargets.has(`${m.target}:${m.op}`));
         if (overlap) {
-          console.warn(`[Ship] Replacing condition "${c.id}" — superseded by "${condition.id}" (overlapping target+op)`);
+          console.warn(`[Ship] Replacing condition "${c.id}" — superseded by "${condition.id}" (same system, overlapping target+op)`);
         }
         return !overlap;
       });
@@ -214,6 +216,15 @@ const Ship = {
       console.warn(`[Ship] Dynamic object rejected — at cap (3 max): ${obj.id}`);
       return false;
     }
+    // Convert actions from array format [{action_id, label, ...}] to map format {action_id: {label, ...}}
+    if (Array.isArray(obj.actions)) {
+      const map = {};
+      for (const a of obj.actions) {
+        const { action_id, ...rest } = a;
+        if (action_id) map[action_id] = rest;
+      }
+      obj.actions = map;
+    }
     // Dedup by ID
     this.dynamicObjects = this.dynamicObjects.filter(o => o.id !== obj.id);
     // Assign position within room bounds if not specified
@@ -265,6 +276,61 @@ const Ship = {
     const ov = this.sensorOverrides[key];
     if (ov && ov.expires > this.state.time) return ov.value;
     return actual;
+  },
+
+  // Diagnostic scan: returns sensor vs actual readings for a system
+  // Used by inspect modals to reveal sensor overrides
+  SYSTEM_SENSOR_KEYS: {
+    reactor: [
+      { key: 'state.reactorTemp', label: 'Temperature', unit: '°C', get: () => Ship.state.reactorTemp },
+      { key: 'system.reactor.powerOutput', label: 'Power Output', unit: '%', get: () => Ship.getSystemById('reactor').powerOutput },
+    ],
+    coolant: [
+      { key: 'state.coolantLevel', label: 'Coolant Level', unit: '%', get: () => Ship.state.coolantLevel },
+      { key: 'system.coolant.leaking', label: 'Leak Detected', unit: '', get: () => Ship.getSystemById('coolant').leaking },
+      { key: 'system.coolant.leakRate', label: 'Leak Rate', unit: '/s', get: () => Ship.getSystemById('coolant').leakRate },
+    ],
+    navigation: [
+      { key: 'state.driftSpeed', label: 'Drift Speed', unit: ' m/s', get: () => Ship.state.driftSpeed },
+      { key: 'state.driftDistance', label: 'Drift Distance', unit: 'm', get: () => Ship.state.driftDistance },
+      { key: 'system.navigation.health', label: 'Health', unit: '%', get: () => Ship.getSystemById('navigation').health },
+    ],
+    hull_patch: [
+      { key: 'room.cargo.hull', label: 'Hull Integrity', unit: '%', get: () => Ship.getRoomById('cargo').hull },
+    ],
+    comms: [
+      { key: 'system.comms.health', label: 'Health', unit: '%', get: () => Ship.getSystemById('comms').health },
+    ],
+    o2gen: [
+      { key: 'state.globalOxygen', label: 'Ship O2', unit: '%', get: () => Ship.state.globalOxygen },
+    ],
+    scrubbers: [
+      { key: 'system.scrubbers.health', label: 'Health', unit: '%', get: () => Ship.getSystemById('scrubbers').health },
+    ],
+    medbay_station: [
+      { key: 'system.medbay_station.health', label: 'Health', unit: '%', get: () => Ship.getSystemById('medbay_station').health },
+    ],
+  },
+
+  getDiagnostics(systemId) {
+    const keys = this.SYSTEM_SENSOR_KEYS[systemId] || [];
+    const readings = [];
+    for (const entry of keys) {
+      const actual = entry.get();
+      const sensor = this.getSensorValue(entry.key, actual);
+      const mismatch = typeof actual === 'number'
+        ? Math.abs(sensor - actual) > 0.5
+        : sensor !== actual;
+      readings.push({
+        label: entry.label,
+        unit: entry.unit,
+        sensor,
+        actual,
+        mismatch,
+      });
+    }
+    const conditions = this.conditions.filter(c => c.system === systemId);
+    return { readings, conditions };
   },
 
   // Common LLM-generated target aliases → canonical format
@@ -351,8 +417,8 @@ const Ship = {
     s += `Reactor Temp: ${sv('state.reactorTemp', this.state.reactorTemp).toFixed(0)}C (critical at 200C)\n`;
     s += `Coolant: ${sv('state.coolantLevel', this.state.coolantLevel).toFixed(0)}%\n`;
     if (this.state.fuel < 100) s += `Fuel: ${sv('state.fuel', this.state.fuel).toFixed(0)}%\n`;
-    s += `Drift: ${sv('state.driftDistance', this.state.driftDistance).toFixed(0)}m to asteroid field`;
-    if (this.state.driftSpeed > 0) s += ` (closing at ${this.state.driftSpeed.toFixed(1)}m/s)`;
+    s += `Drift: ${sv('state.driftDistance', this.state.driftDistance).toFixed(0)} meters to asteroid field`;
+    if (this.state.driftSpeed > 0) s += ` (closing at ${this.state.driftSpeed.toFixed(1)} meters per second)`;
     s += '\n';
     if (!this.state.ariaAvailable && sensors) s += `ARIA: OFFLINE (rebooting)\n`;
     s += '\n--- ROOMS ---\n';
@@ -451,16 +517,18 @@ const Ship = {
     }
     coolant.coolantLevel = this.state.coolantLevel;
 
-    // --- Reactor temperature (delta-based, conditions can add heat) ---
-    // Base: reactor generates 5°C/s, coolant removes up to 30°C/s
-    // Conditions add extra heat via applyConditions above (directly to reactorTemp)
+    // --- Apply conditions FIRST — so condition effects are applied before physics ---
+    this.applyConditions(dt);
+
+    // --- Reactor temperature (delta-based, conditions add heat separately) ---
+    // Base: reactor generates 5°C/s, coolant removes up to 6°C/s
+    // With 100% coolant and no conditions: net = -1°C/s → slowly drops to floor (80)
+    // With conditions adding heat: net can go positive → temp rises meaningfully
+    // At ~83% coolant: equilibrium (no heating/cooling). Below that: temp rises.
     const baseHeat = 5;
-    const cooling = (this.state.coolantLevel / 100) * 30;
+    const cooling = (this.state.coolantLevel / 100) * 6;
     this.state.reactorTemp += (baseHeat - cooling) * dt;
     this.state.reactorTemp = Math.max(80, this.state.reactorTemp);
-
-    // Apply active conditions AFTER physics — so condition heating stacks on top of cooling
-    this.applyConditions(dt);
 
     // --- Fuel (optional — only matters when Director activates it by setting fuel < 100) ---
     if (this.state.fuel < 100 && this.state.fuel > 0) {
@@ -496,7 +564,8 @@ const Ship = {
       reactor.powerOutput = Math.max(30, reactor.powerOutput - 3 * dt);
     } else if (reactor.status !== 'failed') {
       reactor.status = 'operational';
-      reactor.powerOutput = Math.min(100, reactor.powerOutput + 8 * dt);
+      // Recovery rate low enough that multiply_per_second decay conditions matter
+      reactor.powerOutput = Math.min(100, reactor.powerOutput + 2 * dt);
     }
 
     // --- Power balance ---
@@ -595,16 +664,17 @@ const Ship = {
       }
     }
 
-    // --- Win condition: all systems stable (requires Director climax beat, or 15min fallback) ---
-    const climaxReached = Agents.directorState.beatsReached?.climax;
-    if (!this.state.gameOver && this.state.time > 420 && (climaxReached || this.state.time > 900)) {
+    // --- Win condition: all systems stable (requires Director denouement beat, or 15min fallback) ---
+    // Use denouement (not climax) so the Director has time to play out the ending
+    const denouementReached = Agents.directorState.beatsReached?.denouement;
+    if (!this.state.gameOver && this.state.time > 420 && (denouementReached || this.state.time > 900)) {
       const allOk = this.systems.every(s => s.status === 'operational' || s.status === 'sealed');
       const noDamage = this.conditions.filter(c => c.modifiers && c.modifiers.some(m => m.op === 'add_per_second' && m.value > 0 || m.op === 'multiply_per_second' && m.value < 1)).length === 0;
       const stable = this.state.driftSpeed < 0.5 && this.state.globalOxygen > 60 && this.state.reactorTemp < 120;
       if (allOk && noDamage && stable) {
         if (!this._winTimer) this._winTimer = 0;
         this._winTimer += dt;
-        if (this._winTimer > 60) {
+        if (this._winTimer > 30) {
           this.state.gameOver = true;
           this.state.gameWon = true;
           this.state.gameOverReason = 'All systems stabilized. Ship is safe.';

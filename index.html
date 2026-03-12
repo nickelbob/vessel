@@ -142,6 +142,11 @@
       color: #0f0; cursor: pointer; font-family: inherit; font-size: 11px;
     }
     #inspect-body .inspect-action:hover { background: #2a5a2a; }
+    #inspect-body .inspect-action:disabled { opacity: 0.5; cursor: default; background: #1a2a1a; }
+    .diag-scanning { color: #f0a020; animation: diag-pulse 0.6s ease-in-out infinite; }
+    .diag-mismatch { color: #f44; font-weight: bold; }
+    .diag-ok { color: #0f0; }
+    @keyframes diag-pulse { 0%,100% { opacity: 0.4; } 50% { opacity: 1; } }
 
     /* Captain's diary overlay */
     #diary-overlay {

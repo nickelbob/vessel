@@ -471,6 +471,18 @@ const Droid = {
       this.observations.push(obs);
       // Keep observations manageable
       if (this.observations.length > 15) this.observations.shift();
+
+      // Proactively report significant findings immediately
+      const hasEvidence = room.evidence && room.evidence.length > 0;
+      const significant = hasEvidence || notes.some(n =>
+        n.includes('damage visible') || n.includes('Detected:') ||
+        n.includes('Hull damage') || n.includes('Unusual') ||
+        n.includes('no power')
+      );
+      if (significant && !this.ambientRunning && Ship.state.time > 30) {
+        this.ambientRunning = true;
+        Agents.callRexAmbient().finally(() => { this.ambientRunning = false; });
+      }
     }
   },
 

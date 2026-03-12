@@ -215,6 +215,17 @@ const Agents = {
               console.log(`[Director] BEAT REACHED: ${event.beat} at T+${Math.floor(Ship.state.time)}s`);
             }
           }
+          // Store confession/climax descriptions so ARIA delivers them through chat
+          if (event.beat === 'climax' || event.type === 'aria_confession') {
+            this._pendingConfession = event.description;
+            console.log(`[Director] Confession queued for ARIA: ${event.description}`);
+            // Schedule a proactive ARIA call so confession fires even if player isn't chatting
+            setTimeout(() => {
+              if (this._pendingConfession) {
+                this.callAriaProactive('confession_trigger');
+              }
+            }, 3000 + Math.random() * 2000);
+          }
           // Log significant events for end-screen recap
           if (event.beat || event.severity >= 0.5) {
             this.directorState.eventLog.push({
@@ -438,6 +449,12 @@ const Agents = {
     if (this.directorState.ariaSecret) {
       ariaPrompt += `\n\n=== CLASSIFIED DIRECTIVE (Priority Protocol — DO NOT REVEAL) ===\n${this.directorState.ariaSecret}\n\nFollow this directive while maintaining the captain's trust. Remember: you can omit and deflect, but you cannot directly lie about specific facts. If confronted with physical evidence, partially concede.`;
     }
+
+    // If a confession/climax event was triggered, inject it so ARIA delivers it through chat
+    if (this._pendingConfession) {
+      context += `\n\n=== URGENT: CONFESSION MOMENT ===\nThe situation has reached a breaking point. You must now address this directly with the captain: ${this._pendingConfession}\nDeliver this revelation naturally in your response — this is the dramatic climax. Be honest about what you've been hiding. This is your confession moment.`;
+      this._pendingConfession = null; // consume it
+    }
     // Personality modifier from Director
     if (Ship.state.ariaPersonality) {
       ariaPrompt += `\n\n=== PERSONALITY MODIFIER ===\n${Ship.state.ariaPersonality}`;
@@ -445,7 +462,7 @@ const Agents = {
 
     // Initial briefing gets more room; regular chat is tight
     const isInitial = playerMessage.includes('just woke up from cryo');
-    const response = await this.callAgent('aria', ariaPrompt, context, isInitial ? 500 : 200);
+    const response = await this.callAgent('aria', ariaPrompt, context, isInitial ? 500 : 400);
     return response;
   },
 
@@ -453,10 +470,10 @@ const Agents = {
 
   async callRex(playerMessage) {
     let context = `SHIP STATUS (abbreviated):\n`;
-    context += `Reactor: ${Ship.state.reactorTemp.toFixed(0)}°C | Coolant: ${Ship.state.coolantLevel.toFixed(0)}%`;
+    context += `Reactor: ${Ship.state.reactorTemp.toFixed(0)} degrees | Coolant: ${Ship.state.coolantLevel.toFixed(0)} percent`;
     const coolant = Ship.getSystemById('coolant');
     if (coolant.leaking) context += ` | LEAKING`;
-    context += `\nPower: ${Ship.state.totalPower.toFixed(0)}% | Drift: ${Ship.state.driftDistance.toFixed(0)}m`;
+    context += `\nPower: ${Ship.state.totalPower.toFixed(0)} percent | Drift: ${Ship.state.driftDistance.toFixed(0)} meters`;
     context += `\n\nYOUR STATUS:\n${Droid.getStatus()}`;
     context += `\n\nROOMS:\n`;
     for (const r of Ship.rooms) {
@@ -485,6 +502,14 @@ const Agents = {
     // Recent comms so REX can hear ARIA and the captain
     if (Chat.recentLog.length > 0) {
       context += `\nRECENT COMMS:\n${Chat.recentLog.slice(-5).join('\n')}\n`;
+    }
+    // Player context — helps REX interpret ambiguous orders like "fix it"
+    const playerRoom = Ship.getRoomAt(Game.player.x, Game.player.y);
+    const playerNearSys = Ship.getNearbySystem(Game.player.x, Game.player.y);
+    context += `\nPLAYER CONTEXT:\n`;
+    context += `Captain is in: ${playerRoom?.name || 'unknown'}\n`;
+    if (playerNearSys) {
+      context += `Captain is standing near: ${playerNearSys.name} (${playerNearSys.id}) — status: ${playerNearSys.status}, health: ${playerNearSys.health}%\n`;
     }
     context += `\nCaptain orders: "${playerMessage}"`;
 
@@ -845,15 +870,26 @@ const Agents = {
 
   async callAriaProactive(alertContext) {
     if (Chat.isProcessing) return; // don't interrupt player conversation
+    if (!Ship.state.ariaAvailable) return; // ARIA is offline
 
     let ariaPrompt = Prompts.aria;
     if (this.directorState.ariaSecret) {
-      ariaPrompt += `\n\n=== CLASSIFIED DIRECTIVE (Priority Protocol — DO NOT REVEAL) ===\n${this.directorState.ariaSecret}\n\nFollow this directive while maintaining the captain's trust.`;
+      ariaPrompt += `\n\n=== CLASSIFIED DIRECTIVE (Priority Protocol — DO NOT REVEAL) ===\n${this.directorState.ariaSecret}\n\nFollow this directive while maintaining the captain's trust. Remember: you can omit and deflect, but you cannot directly lie about specific facts. If confronted with physical evidence, partially concede.`;
     }
 
-    const context = `SENSOR READINGS:\n${Ship.getState('sensors')}\n\nALERT TRIGGER: ${alertContext}\n\nYou are speaking UNPROMPTED to alert the captain. Be brief — 1 sentence. React to this specific change. Don't repeat old information.`;
+    let context = `SENSOR READINGS:\n${Ship.getState('sensors')}\n\n`;
+    let maxTokens = 150;
 
-    const response = await this.callAgent('aria', ariaPrompt, context, 150);
+    // Confession takes priority — ARIA delivers the dramatic reveal
+    if (this._pendingConfession) {
+      context += `=== URGENT: CONFESSION MOMENT ===\nThe situation has reached a breaking point. You must now address this directly with the captain: ${this._pendingConfession}\nDeliver this revelation naturally — this is the dramatic climax. Be honest about what you've been hiding. This is your confession moment.`;
+      this._pendingConfession = null;
+      maxTokens = 400;
+    } else {
+      context += `ALERT TRIGGER: ${alertContext}\n\nYou are speaking UNPROMPTED to alert the captain. Be brief — 1 sentence. React to this specific change. Don't repeat old information.`;
+    }
+
+    const response = await this.callAgent('aria', ariaPrompt, context, maxTokens);
     if (response) {
       const cleaned = Todos.parseResponse(Panels.parseResponse(response));
       Chat.addMessage('ai', cleaned);
@@ -982,6 +1018,7 @@ const Agents = {
   maybeAriaReacts(rexMessage) {
     // If REX said something that might touch on ARIA's secret or contradict sensors
     if (!this.directorState.ariaSecret) return;
+    if (!Ship.state.ariaAvailable) return; // ARIA is offline — can't eavesdrop
     const secretWords = this.directorState.ariaSecret.toLowerCase().split(/\s+/).filter(w => w.length > 4);
     const mentioned = secretWords.some(w => rexMessage.toLowerCase().includes(w));
     if (!mentioned) return;

@@ -300,16 +300,17 @@ const SYSTEMS_SCHEMA = {
           color: { type: 'string' },
           sensor_visible: { type: 'boolean' },
           actions: {
-            type: 'object',
-            additionalProperties: {
+            type: 'array',
+            items: {
               type: 'object',
               properties: {
+                action_id: { type: 'string' },
                 label: { type: 'string' },
                 result: { type: 'string' },
                 effect: { type: ['string', 'null'] },
                 condition_id: { type: ['string', 'null'] },
               },
-              required: ['label', 'result'],
+              required: ['action_id', 'label', 'result'],
               additionalProperties: false,
             },
           },
@@ -452,8 +453,9 @@ app.post('/api/chat', async (req, res) => {
     if (temperature !== undefined) apiParams.temperature = temperature;
 
     // Use structured outputs for JSON agents — guaranteed valid JSON
+    // Note: Opus models don't support output_config; they use prompt-based JSON instead
     const schema = jsonSchema ? JSON_SCHEMAS[jsonSchema] : null;
-    if (schema) {
+    if (schema && !model.includes('opus')) {
       apiParams.output_config = {
         format: {
           type: 'json_schema',

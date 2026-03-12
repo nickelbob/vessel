@@ -191,20 +191,22 @@ const Chat = {
         }
       }
 
-      // Always send to ARIA (she's always listening)
-      let ariaResponse;
-      const removeAriaThinking = this.showThinking('ARIA');
-      if (this.useRealAI) {
-        ariaResponse = await Agents.callAria(text);
+      // Send to ARIA unless she's offline
+      if (Ship.state.ariaAvailable) {
+        let ariaResponse;
+        const removeAriaThinking = this.showThinking('ARIA');
+        if (this.useRealAI) {
+          ariaResponse = await Agents.callAria(text);
+        }
+        removeAriaThinking();
+        if (!ariaResponse) {
+          ariaResponse = this.stubResponse(text);
+        }
+        this.parseActions(ariaResponse);
+        ariaResponse = Todos.parseResponse(ariaResponse);
+        ariaResponse = Panels.parseResponse(ariaResponse);
+        this.addMessage('ai', ariaResponse);
       }
-      removeAriaThinking();
-      if (!ariaResponse) {
-        ariaResponse = this.stubResponse(text);
-      }
-      this.parseActions(ariaResponse);
-      ariaResponse = Todos.parseResponse(ariaResponse);
-      ariaResponse = Panels.parseResponse(ariaResponse);
-      this.addMessage('ai', ariaResponse);
     } catch (e) {
       this.addMessage('system', 'Comm error: ' + e.message);
     }
@@ -220,6 +222,20 @@ const Chat = {
     while ((match = actionRegex.exec(text)) !== null) {
       const action = match[1];
       const args = match[2] || '';
+      // ARIA go_offline — no confirmation needed
+      if (action === 'go_offline') {
+        const durMatch = args.match(/duration=(\d+)/);
+        const duration = durMatch ? parseInt(durMatch[1]) : 300;
+        Ship.state.ariaAvailable = false;
+        this.addMessage('system', `ARIA offline for ${duration} seconds.`);
+        Agents.logAction(`ARIA went offline for ${duration}s`);
+        setTimeout(() => {
+          Ship.state.ariaAvailable = true;
+          this.addMessage('system', 'ARIA back online.');
+          Agents.logAction('ARIA back online');
+        }, duration * 1000);
+        continue;
+      }
       if (Ship.actions[action]) {
         this.showActionConfirm(action, args);
       }
@@ -278,11 +294,11 @@ const Chat = {
   stubResponse(userMessage) {
     const msg = userMessage.toLowerCase();
     if (msg.includes('status') || msg.includes('report')) {
-      return `Reactor at ${Ship.state.reactorTemp.toFixed(0)}°C, coolant at ${Ship.state.coolantLevel.toFixed(0)}%. Hull breach in Cargo Bay. Drifting at ${Ship.state.driftSpeed.toFixed(1)}m/s. Fix the coolant leak first.`;
+      return `Reactor at ${Ship.state.reactorTemp.toFixed(0)} degrees, coolant at ${Ship.state.coolantLevel.toFixed(0)} percent. Hull breach in Cargo Bay. Drifting at ${Ship.state.driftSpeed.toFixed(1)} meters per second. Fix the coolant leak first.`;
     }
     if (msg.includes('help') || msg.includes('what should')) {
       return `1) Engineering: fix coolant leak. 2) Cargo Bay: seal hull breach. 3) Bridge: fix navigation. WASD to move, E to interact.`;
     }
-    return `Copy. Reactor's at ${Ship.state.reactorTemp.toFixed(0)}°C. Focus on the coolant leak in Engineering.`;
+    return `Copy. Reactor's at ${Ship.state.reactorTemp.toFixed(0)} degrees. Focus on the coolant leak in Engineering.`;
   }
 };
